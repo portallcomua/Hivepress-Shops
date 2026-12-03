@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HivePress Shops
  * Description: Shop directory, seller cabinet, subscription payments and Voice ADD bulk listing tools for HivePress.
- * Version: 1.1.2
+ * Version: 1.1.3
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -14,7 +14,7 @@
  */
 if (!defined('ABSPATH')) exit;
 
-define('HPS_VERSION', '1.1.2');
+define('HPS_VERSION', '1.1.3');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
