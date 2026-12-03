@@ -134,8 +134,8 @@ final class HPS_Plugin {
     public function paybox_service() {
         if (function_exists('upb_register_service')) {
             upb_register_service(HPS_SERVICE, 'HivePress Shops', array('service_type'=>'license','enabled'=>1,'days'=>30));
-        } elseif (function_exists('\\UAPM\\PayBox\\upb_register_service')) {
-            \\UAPM\\PayBox\\upb_register_service(HPS_SERVICE, 'HivePress Shops', array('service_type'=>'license','enabled'=>1,'days'=>30));
+        } elseif (function_exists('upb_register_service')) {
+            upb_register_service(HPS_SERVICE, 'HivePress Shops', array('service_type'=>'license','enabled'=>1,'days'=>30));
         }
     }
 
@@ -260,16 +260,16 @@ final class HPS_Plugin {
 
     private function paybox_service_id() {
         if (function_exists('upb_service_id')) return (int)upb_service_id(HPS_SERVICE);
-        if (function_exists('\\UAPM\\PayBox\\upb_service_id')) return (int)\\UAPM\\PayBox\\upb_service_id(HPS_SERVICE);
+        if (function_exists('upb_service_id')) return (int)upb_service_id(HPS_SERVICE);
         return 0;
     }
 
     private function freemius_checkout_url($uid) {
         $id = $this->paybox_service_id();
         if ($id && class_exists('\\UAPM\\PayBox\\UPB_Services') && class_exists('\\UAPM\\PayBox\\UPB_Freemius')) {
-            $service = \\UAPM\\PayBox\\UPB_Services::get($id);
+            $service = call_user_func('\\UAPM\\PayBox\\UPB_Services::get', $id);
             if ($service) {
-                $url = \\UAPM\\PayBox\\UPB_Freemius::checkout_url($service);
+                $url = call_user_func('\\UAPM\\PayBox\\UPB_Freemius::checkout_url', $service);
                 if ($url) return add_query_arg(array('user_email'=>get_userdata($uid)->user_email,'readonly_user'=>'true'),$url);
             }
         }
@@ -279,7 +279,7 @@ final class HPS_Plugin {
     private function paybox_status($uid) {
         $id = $this->paybox_service_id();
         if (!$id || !class_exists('\\UAPM\\PayBox\\UPB_Premium')) return array();
-        $state = \\UAPM\\PayBox\\UPB_Premium::state((int)$uid, $id);
+        $state = call_user_func('\\UAPM\\PayBox\\UPB_Premium::state', (int)$uid, $id);
         global $wpdb;
         $table = $wpdb->prefix . 'upb_licenses';
         $email = sanitize_email(get_userdata($uid)->user_email);
