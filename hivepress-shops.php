@@ -134,8 +134,6 @@ final class HPS_Plugin {
     public function paybox_service() {
         if (function_exists('upb_register_service')) {
             upb_register_service(HPS_SERVICE, 'HivePress Shops', array('service_type'=>'license','enabled'=>1,'days'=>30));
-        } elseif (function_exists('upb_register_service')) {
-            upb_register_service(HPS_SERVICE, 'HivePress Shops', array('service_type'=>'license','enabled'=>1,'days'=>30));
         }
     }
 
@@ -290,7 +288,7 @@ final class HPS_Plugin {
             if (!is_array($history)) $history = array();
             $known = array_column($history,'source_key');
             if (!in_array($payment_key,$known,true)) {
-                $history[] = array('source_key'=>$payment_key,'amount'=>$row['payment_amount'].' '.$row['payment_currency'],'method'=>'freemius','date'=>substr($row['updated_at'],0,10),'until'=>$row['expires'] ? wp_date('Y-m-d',(int)$row['expires']) : $this->t('Безстроково','Lifetime'));
+                $history[] = array('source_key'=>$payment_key,'amount'=>$row['payment_amount'].' '.$row['payment_currency'],'method'=>('privat_konvert' === $row['environment'] ? 'privat' : 'freemius'),'date'=>substr($row['updated_at'],0,10),'until'=>$row['expires'] ? wp_date('Y-m-d',(int)$row['expires']) : $this->t('Безстроково','Lifetime'));
                 update_user_meta($uid,'hps_payments',$history);
             }
         }
@@ -432,7 +430,11 @@ final class HPS_Plugin {
         echo '<h2>HivePress Shops</h2><table class="form-table">';
         echo '<tr><th>' . esc_html($this->t('Роль крамниці','Shop role')) . '</th><td><label><input type="checkbox" name="hps_assign_shop" value="1" ' . checked($this->is_shop($user->ID),true,false) . '> ' . esc_html($this->t('Призначити роль «Крамниця»','Assign Shop role')) . '</label><p class="description">' . esc_html($this->t('Після збереження користувач отримає доступ до кабінету та імпорту оголошень.','After saving, the user can access the shop account and listing import tools.')) . '</p></td></tr>';
         echo '<tr><th>' . esc_html($this->t('Статус заявки','Application status')) . '</th><td>' . esc_html($this->meta($user->ID,'application_status','—')) . '</td></tr>';
-        foreach (array('name'=>'Назва магазину','site'=>'Сайт','phone'=>'Телефон','address'=>'Адреса','description'=>'Опис') as $key=>$label) echo '<tr><th>' . esc_html($this->t($label,$key)) . '</th><td>' . esc_html($this->meta($user->ID,$key)) . '</td></tr>';
+        foreach (array('name'=>'Назва магазину','site'=>'Сайт','phone'=>'Телефон','address'=>'Адреса') as $key=>$label) {
+            $type = 'site' === $key ? 'url' : ('phone' === $key ? 'tel' : 'text');
+            echo '<tr><th>' . esc_html($this->t($label,$key)) . '</th><td><input class="regular-text" type="' . esc_attr($type) . '" name="hps_profile[' . esc_attr($key) . ']" value="' . esc_attr($this->meta($user->ID,$key)) . '"></td></tr>';
+        }
+        echo '<tr><th>' . esc_html($this->t('Короткий опис','Short description')) . '</th><td><textarea class="large-text" rows="3" maxlength="300" name="hps_profile[description]">' . esc_textarea($this->meta($user->ID,'description')) . '</textarea></td></tr>';
         echo '</table><h3>' . esc_html($this->t('Додати оплату вручну','Add manual payment')) . '</h3><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="hps_manual_payment"><input type="hidden" name="user_id" value="' . (int)$user->ID . '">';
         wp_nonce_field('hps_manual_payment');
         echo '<table class="form-table"><tr><th>' . esc_html($this->t('Сума','Amount')) . '</th><td><input name="amount" type="number" min="0" step="0.01" required></td></tr><tr><th>' . esc_html($this->t('Валюта','Currency')) . '</th><td><input name="currency" value="' . esc_attr($this->t('UAH','USD')) . '" maxlength="5"></td></tr><tr><th>' . esc_html($this->t('Метод оплати','Payment method')) . '</th><td><select name="method"><option value="privat">Privat Envelope</option><option value="cash">' . esc_html($this->t('Готівка','Cash')) . '</option><option value="paypal">PayPal</option><option value="liqpay">LiqPay</option><option value="freemius">Freemius</option></select></td></tr><tr><th>' . esc_html($this->t('Дата оплати','Payment date')) . '</th><td><input type="date" name="date" value="' . esc_attr(current_time('Y-m-d')) . '" required></td></tr><tr><th>' . esc_html($this->t('Дата завершення','Expiry date')) . '</th><td><input type="date" name="until" value="' . esc_attr($this->meta($user->ID,'expires')) . '" required></td></tr></table><button class="button button-primary">' . esc_html($this->t('Зберегти оплату та продовжити термін','Save payment and extend subscription')) . '</button></form>';
@@ -447,6 +449,15 @@ final class HPS_Plugin {
         if (!$this->can_manage() || !current_user_can('edit_user',$uid) || !isset($_POST['_wpnonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['_wpnonce'])),'update-user_'.$uid)) return;
         $user = get_userdata($uid);
         if (!$user) return;
+        if (isset($_POST['hps_profile']) && is_array($_POST['hps_profile'])) {
+            $profile = wp_unslash($_POST['hps_profile']);
+            update_user_meta($uid,'hps_name',sanitize_text_field($profile['name'] ?? ''));
+            update_user_meta($uid,'hps_site',esc_url_raw($profile['site'] ?? ''));
+            update_user_meta($uid,'hps_phone',sanitize_text_field($profile['phone'] ?? ''));
+            update_user_meta($uid,'hps_address',sanitize_text_field($profile['address'] ?? ''));
+            $description = sanitize_textarea_field($profile['description'] ?? '');
+            update_user_meta($uid,'hps_description',function_exists('mb_substr') ? mb_substr($description,0,300) : substr($description,0,300));
+        }
         $roles = (array)$user->roles;
         if (!empty($_POST['hps_assign_shop']) && !in_array('shop',$roles,true)) {
             $user->add_role('shop');
