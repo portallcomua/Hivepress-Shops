@@ -175,7 +175,7 @@ final class HPS_Plugin {
             'name'=>array($this->t('Назва магазину','Shop name'),$this->meta($uid,'name'), 'text','required maxlength="100"'),
             'site'=>array($this->t('Сайт магазину','Shop website'),$this->meta($uid,'site'),'url','placeholder="https://"'),
             'email'=>array('Email',$this->meta($uid,'email',$u->user_email),'email','required'),
-            'phone'=>array($this->t('Телефон','Phone'),$this->meta($uid,'phone'),'tel','required placeholder="+380 (__) ___-__-__"'),
+            'phone'=>array($this->t('Телефон','Phone'),$this->meta($uid,'phone'),'tel','required inputmode="tel" maxlength="25" placeholder="+380 (__) ___-__-__"'),
             'address'=>array($this->t('Адреса','Address'),$this->meta($uid,'address'),'text',''),
         );
         foreach ($fields as $key=>$field) {
@@ -186,7 +186,7 @@ final class HPS_Plugin {
         echo $this->logo_html($uid);
         echo '<label>' . esc_html($this->t('Короткий опис (до 300 символів)','Short description (up to 300 characters)')) . '</label><textarea name="shop_description" maxlength="300" rows="4">' . esc_textarea($this->meta($uid,'description')) . '</textarea>';
         echo '<p class="hps-muted"><span id="hps-chars">0</span>/300</p><button class="hps-btn" type="submit">' . esc_html($this->t('Зберегти дані','Save details')) . '</button></form>';
-        echo '<script>(function(){var t=document.querySelector("[name=shop_description]"),o=document.getElementById("hps-chars");if(t&&o){var f=function(){o.textContent=t.value.length};t.addEventListener("input",f);f();}})();</script></div>';
+        echo '<script>(function(){var t=document.querySelector("[name=shop_description]"),o=document.getElementById("hps-chars");if(t&&o){var f=function(){o.textContent=t.value.length};t.addEventListener("input",f);f();}var p=document.querySelector("[name=shop_phone]");if(p){p.addEventListener("input",function(){var d=this.value.replace(/\\D/g,"");if(d.indexOf("380")===0){d=d.substring(3,12);var a=d.substring(0,2),b=d.substring(2,5),c=d.substring(5,7),e=d.substring(7,9);this.value="+380"+(a?" ("+a:"")+(a.length===2?") ":"")+(b?b:"")+(c?"-"+c:"")+(e?"-"+e:"");}else{d=d.substring(0,15);this.value=d?"+"+d.replace(/(\\d{3})(?=\\d)/g,"$1 "):"";}});}})();</script></div>';
         return ob_get_clean();
     }
 
