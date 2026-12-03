@@ -465,6 +465,7 @@ final class HPS_Plugin {
             $description = sanitize_textarea_field($profile['description'] ?? '');
             update_user_meta($uid,'hps_description',function_exists('mb_substr') ? mb_substr($description,0,300) : substr($description,0,300));
         }
+        $payment_recorded = false;
         if (isset($_POST['hps_payment']) && is_array($_POST['hps_payment'])) {
             $payment = wp_unslash($_POST['hps_payment']);
             $amount_raw = trim((string)($payment['amount'] ?? ''));
@@ -482,16 +483,17 @@ final class HPS_Plugin {
                     update_user_meta($uid,'hps_payments',$history);
                     update_user_meta($uid,'hps_expires',$until);
                     update_user_meta($uid,'hps_application_status','approved');
-                    if (!$this->is_shop($uid)) $user->add_role('shop');
+                    $payment_recorded = true;
                 }
             }
         }
         $roles = (array)$user->roles;
-        if (!empty($_POST['hps_assign_shop']) && !in_array('shop',$roles,true)) {
+        $assign_shop = !empty($_POST['hps_assign_shop']) || $payment_recorded;
+        if ($assign_shop && !in_array('shop',$roles,true)) {
             $user->add_role('shop');
             update_user_meta($uid,'hps_application_status','approved');
             wp_mail($user->user_email,$this->t('Вашу крамницю схвалено','Your shop has been approved'),$this->t('Вам призначено роль «Крамниця». Відкрийте кабінет: ','You have been assigned the Shop role. Open your account: ') . $this->page_url('shop-account'));
-        } elseif (empty($_POST['hps_assign_shop']) && in_array('shop',$roles,true)) {
+        } elseif (!$assign_shop && in_array('shop',$roles,true)) {
             $user->remove_role('shop');
         }
     }
