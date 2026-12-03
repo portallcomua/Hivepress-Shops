@@ -142,7 +142,7 @@ final class HPS_Plugin {
                 continue;
             }
             if (false === strpos($page->post_content,$data[0])) {
-                wp_update_post(array('ID'=>$page->ID,'post_content'=>trim($page->post_content . "\\n\\n" . $data[0])));
+                wp_update_post(array('ID'=>$page->ID,'post_content'=>trim($page->post_content . "\n\n" . $data[0])));
             }
             $managed = get_post_meta($page->ID,'_hps_managed_page',true);
             if ($managed === $slug || in_array($page->post_title,array($data[1],$data[2]),true)) {
