@@ -274,6 +274,17 @@ final class HPS_Plugin {
         return $this->setting('freemius_url');
     }
 
+    private function privat_checkout_url() {
+        $id = $this->paybox_service_id();
+        if ($id && class_exists('\\UAPM\\PayBox\\UPB_Services')) {
+            $service = call_user_func('\\UAPM\\PayBox\\UPB_Services::get', $id);
+            if ($service && !empty($service['privat_konvert_enabled']) && !empty($service['privat_konvert_url'])) {
+                return esc_url_raw($service['privat_konvert_url']);
+            }
+        }
+        return $this->setting('privat_url');
+    }
+
     private function paybox_status($uid) {
         $id = $this->paybox_service_id();
         if (!$id || !class_exists('\\UAPM\\PayBox\\UPB_Premium')) return array();
@@ -311,7 +322,7 @@ final class HPS_Plugin {
             $rows .= '<tr><td>' . esc_html($payment['date'] ?? '') . '</td><td>' . esc_html($payment['amount'] ?? '') . '</td><td>' . esc_html($this->method_label($payment['method'] ?? '')) . '</td><td>' . esc_html($payment['until'] ?? '') . '</td></tr>';
         }
         $freemius_url = $this->freemius_checkout_url($uid);
-        $privat_url = $this->setting('privat_url');
+        $privat_url = $this->privat_checkout_url();
         $paypal_url = $this->setting('paypal_url');
         $import_url = admin_url('admin.php?page=vahp_main#va_csv');
         $template_url = add_query_arg(array('action'=>'vahp_export','nonce'=>wp_create_nonce('vahp_nonce'),'tpl'=>'1'),admin_url('admin-ajax.php'));
@@ -323,10 +334,8 @@ final class HPS_Plugin {
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Термін дії крамниці','Shop subscription')) . '</h3><p><strong>' . esc_html($end ? $end : $this->t('Не встановлено','Not set')) . '</strong></p><p>' . esc_html($end ? sprintf($this->t('Залишилося днів: %d','Days remaining: %d'),$days) : '') . '</p></section></div>';
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Продовжити крамницю','Renew shop')) . '</h3>';
         if ('uk' === $this->lang) {
-            $upb_card = do_shortcode('[upb_pay id="' . esc_attr(HPS_SERVICE) . '" button="' . esc_attr($this->t('Оплатити через Freemius','Pay with Freemius')) . '"]');
-            if ($upb_card) echo '<div class="hps-upb-payment">' . $upb_card . '</div>';
-            elseif ($freemius_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($freemius_url) . '">' . esc_html($this->t('Оплатити Freemius','Pay with Freemius')) . '</a>';
-            if (!$upb_card && $privat_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($privat_url) . '">' . esc_html($this->t('Приват Конверт','Privat Envelope')) . '</a>';
+            if ($freemius_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($freemius_url) . '">' . esc_html($this->t('Оплатити Freemius','Pay with Freemius')) . '</a>';
+            if ($privat_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($privat_url) . '">' . esc_html($this->t('Приват Конверт','Privat Envelope')) . '</a>';
             if ($paypal_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($paypal_url) . '">PayPal</a>';
         } else {
             if ($freemius_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($freemius_url) . '">' . esc_html($this->t('Оплатити Freemius','Pay with Freemius')) . '</a>';
