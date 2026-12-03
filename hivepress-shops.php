@@ -600,13 +600,21 @@ final class HPS_Plugin {
         $cached=get_transient('hps_latest_release');
         if (is_array($cached)) return $cached;
         $response=wp_remote_get('https://api.github.com/repos/'.HPS_REPO.'/releases/latest',array('timeout'=>12,'headers'=>array('Accept'=>'application/vnd.github+json','User-Agent'=>'HivePress-Shops-Updater')));
-        if (is_wp_error($response) || 200 !== (int)wp_remote_retrieve_response_code($response)) return null;
-        $data=json_decode(wp_remote_retrieve_body($response),true);
-        if (empty($data['tag_name'])) return null;
-        $version=ltrim($data['tag_name'],'vV');
+        $data = (!is_wp_error($response) && 200 === (int)wp_remote_retrieve_response_code($response)) ? json_decode(wp_remote_retrieve_body($response),true) : array();
+        $tag = !empty($data['tag_name']) ? (string)$data['tag_name'] : '';
+        $release_url = !empty($data['html_url']) ? esc_url_raw($data['html_url']) : 'https://github.com/'.HPS_REPO.'/releases/latest';
+        // HTML fallback avoids GitHub REST API rate limits on shared hosting.
+        if ('' === $tag) {
+            $page = wp_remote_get('https://github.com/'.HPS_REPO.'/releases/latest',array('timeout'=>18,'redirection'=>5,'headers'=>array('User-Agent'=>'Mozilla/5.0 (compatible; HivePress-Shops-Updater/1.0)')));
+            if (!is_wp_error($page) && 200 === (int)wp_remote_retrieve_response_code($page)) {
+                $html = wp_remote_retrieve_body($page);
+                if (is_string($html) && preg_match('~/'.preg_quote(HPS_REPO,'~').'/releases/tag/([^"?#/<>]+)~i',$html,$match)) $tag = rawurldecode(html_entity_decode($match[1],ENT_QUOTES,'UTF-8'));
+            }
+        }
+        $version=ltrim($tag,'vV');
         if (!preg_match('/^\d+\.\d+\.\d+$/',$version)) return null;
         $package='https://github.com/'.HPS_REPO.'/releases/latest/download/hivepress-shops.zip';
-        $release=array('version'=>$version,'url'=>esc_url_raw($data['html_url'] ?? 'https://github.com/'.HPS_REPO.'/releases/latest'),'package'=>$package);
+        $release=array('version'=>$version,'url'=>$release_url,'package'=>$package);
         set_transient('hps_latest_release',$release,15*MINUTE_IN_SECONDS);
         return $release;
     }
