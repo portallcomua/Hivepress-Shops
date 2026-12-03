@@ -264,6 +264,18 @@ final class HPS_Plugin {
         return 0;
     }
 
+    private function freemius_checkout_url($uid) {
+        $id = $this->paybox_service_id();
+        if ($id && class_exists('\\UAPM\\PayBox\\UPB_Services') && class_exists('\\UAPM\\PayBox\\UPB_Freemius')) {
+            $service = \\UAPM\\PayBox\\UPB_Services::get($id);
+            if ($service) {
+                $url = \\UAPM\\PayBox\\UPB_Freemius::checkout_url($service);
+                if ($url) return add_query_arg(array('user_email'=>get_userdata($uid)->user_email,'readonly_user'=>'true'),$url);
+            }
+        }
+        return $this->setting('freemius_url');
+    }
+
     private function paybox_status($uid) {
         $id = $this->paybox_service_id();
         if (!$id || !class_exists('\\UAPM\\PayBox\\UPB_Premium')) return array();
@@ -300,10 +312,11 @@ final class HPS_Plugin {
         foreach (array_reverse($history) as $payment) {
             $rows .= '<tr><td>' . esc_html($payment['date'] ?? '') . '</td><td>' . esc_html($payment['amount'] ?? '') . '</td><td>' . esc_html($this->method_label($payment['method'] ?? '')) . '</td><td>' . esc_html($payment['until'] ?? '') . '</td></tr>';
         }
-        $freemius_url = $this->setting('freemius_url');
+        $freemius_url = $this->freemius_checkout_url($uid);
         $privat_url = $this->setting('privat_url');
         $paypal_url = $this->setting('paypal_url');
         $import_url = admin_url('admin.php?page=vahp_main#va_csv');
+        $template_url = add_query_arg(array('action'=>'vahp_export','nonce'=>wp_create_nonce('vahp_nonce'),'tpl'=>'1'),admin_url('admin-ajax.php'));
         ob_start();
         echo $this->styles() . '<div class="hps-wrap"><h2>' . esc_html($this->t('Кабінет крамниці','Shop account')) . '</h2>';
         if (isset($_GET['hps_saved'])) echo $this->notice($this->t('Дані оновлено.','Details updated.'));
@@ -312,15 +325,17 @@ final class HPS_Plugin {
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Термін дії крамниці','Shop subscription')) . '</h3><p><strong>' . esc_html($end ? $end : $this->t('Не встановлено','Not set')) . '</strong></p><p>' . esc_html($end ? sprintf($this->t('Залишилося днів: %d','Days remaining: %d'),$days) : '') . '</p></section></div>';
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Продовжити крамницю','Renew shop')) . '</h3>';
         if ('uk' === $this->lang) {
-            if ($freemius_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($freemius_url) . '">' . esc_html($this->t('Оплатити Freemius','Pay with Freemius')) . '</a>';
-            if ($privat_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($privat_url) . '">' . esc_html($this->t('Приват Конверт','Privat Envelope')) . '</a>';
+            $upb_card = do_shortcode('[upb_pay id="' . esc_attr(HPS_SERVICE) . '" button="' . esc_attr($this->t('Оплатити через Freemius','Pay with Freemius')) . '"]');
+            if ($upb_card) echo '<div class="hps-upb-payment">' . $upb_card . '</div>';
+            elseif ($freemius_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($freemius_url) . '">' . esc_html($this->t('Оплатити Freemius','Pay with Freemius')) . '</a>';
+            if (!$upb_card && $privat_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($privat_url) . '">' . esc_html($this->t('Приват Конверт','Privat Envelope')) . '</a>';
             if ($paypal_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($paypal_url) . '">PayPal</a>';
         } else {
             if ($freemius_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($freemius_url) . '">' . esc_html($this->t('Оплатити Freemius','Pay with Freemius')) . '</a>';
         }
         if (!$freemius_url && ('uk' !== $this->lang || (!$privat_url && !$paypal_url))) echo '<p class="hps-muted">' . esc_html($this->t('Посилання на оплату ще не налаштовані адміністратором.','Payment links have not been configured by the site administrator.')) . '</p>';
         echo '<p class="hps-muted">' . esc_html($this->t('Платежі Freemius синхронізуються через UA Project Manager / Pay Box. Приват Конверт і готівку адміністратор додає вручну після перевірки.','Freemius payments sync through UA Project Manager / Pay Box. Privat Envelope and cash payments are entered manually by the administrator after verification.')) . '</p></section>';
-        echo '<section class="hps-card"><h3>' . esc_html($this->t('Масове додавання оголошень','Bulk listing management')) . '</h3><a class="hps-btn" href="' . esc_url($import_url) . '">' . esc_html($this->t('Відкрити імпорт / експорт','Open import / export')) . '</a><a class="hps-btn" href="' . esc_url($import_url) . '">' . esc_html($this->t('Скачати шаблон Excel/CSV','Download Excel/CSV template')) . '</a><a class="hps-btn" href="' . esc_url($this->page_url('shop-instructions')) . '">' . esc_html($this->t('Інструкція','Instructions')) . '</a><p class="hps-muted">' . esc_html($this->t('Для масового імпорту потрібен активний Voice ADD for HivePress. На сторінці плагіна відкрийте блок CSV та натисніть «Шаблон CSV» або «Імпортувати CSV».','Voice ADD for HivePress must be active. On its page, use the CSV block and click “CSV template” or “Import CSV”.')) . '</p></section>';
+        echo '<section class="hps-card"><h3>' . esc_html($this->t('Масове додавання оголошень','Bulk listing management')) . '</h3><a class="hps-btn" href="' . esc_url($import_url) . '">' . esc_html($this->t('Відкрити імпорт / експорт','Open import / export')) . '</a><a class="hps-btn" href="' . esc_url($template_url) . '">' . esc_html($this->t('Скачати шаблон Excel/CSV','Download Excel/CSV template')) . '</a><a class="hps-btn" href="' . esc_url($this->page_url('shop-instructions')) . '">' . esc_html($this->t('Інструкція','Instructions')) . '</a><p class="hps-muted">' . esc_html($this->t('Для масового імпорту потрібен активний Voice ADD for HivePress. На сторінці плагіна відкрийте блок CSV та натисніть «Шаблон CSV» або «Імпортувати CSV».','Voice ADD for HivePress must be active. On its page, use the CSV block and click “CSV template” or “Import CSV”.')) . '</p></section>';
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Історія оплат','Payment history')) . '</h3><div class="hps-overflow"><table class="hps-table"><thead><tr><th>' . esc_html($this->t('Дата','Date')) . '</th><th>' . esc_html($this->t('Сума','Amount')) . '</th><th>' . esc_html($this->t('Метод','Method')) . '</th><th>' . esc_html($this->t('Діє до','Expires')) . '</th></tr></thead><tbody>' . ($rows ?: '<tr><td colspan="4">' . esc_html($this->t('Оплат поки немає.','No payments recorded yet.')) . '</td></tr>') . '</tbody></table></div></section></div>';
         return ob_get_clean();
     }
@@ -390,6 +405,7 @@ final class HPS_Plugin {
         $totals = array('freemius'=>0,'privat'=>0,'paypal'=>0,'cash'=>0,'liqpay'=>0);
         $sum = 0;
         foreach ($users as $user) {
+            $this->paybox_status($user->ID);
             $history = get_user_meta($user->ID,'hps_payments',true);
             foreach ((array)$history as $payment) {
                 $method = $payment['method'] ?? '';
@@ -553,5 +569,5 @@ final class HPS_Plugin {
     }
 }
 HPS_Plugin::instance();
-register_activation_hook(__FILE__, array('HPS_Plugin','activate'));
+register_activation_hook(__FILE__, function(){ HPS_Plugin::instance()->activate(); });
 register_deactivation_hook(__FILE__, function(){ HPS_Plugin::instance()->deactivate(); });
