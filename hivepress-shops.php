@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HivePress Shops
  * Description: Shop directory, seller cabinet, subscription payments and Voice ADD bulk listing tools for HivePress.
- * Version: 1.1.3
+ * Version: 1.2.0
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -14,7 +14,7 @@
  */
 if (!defined('ABSPATH')) exit;
 
-define('HPS_VERSION', '1.1.3');
+define('HPS_VERSION', '1.2.0');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
@@ -437,27 +437,40 @@ final class HPS_Plugin {
 
     public function admin_page() {
         if (!$this->can_manage()) return;
-        $users = get_users(array('role'=>'shop','number'=>-1));
-        $totals = array('freemius'=>0,'privat'=>0,'paypal'=>0,'cash'=>0,'liqpay'=>0);
-        $sum = 0;
-        foreach ($users as $user) {
-            $this->paybox_status($user->ID);
-            $history = get_user_meta($user->ID,'hps_payments',true);
-            foreach ((array)$history as $payment) {
-                $method = $payment['method'] ?? '';
-                if (isset($totals[$method])) $totals[$method]++;
-                $sum += (float)($payment['amount_numeric'] ?? 0);
+        $shop_id = absint($_GET['shop_id'] ?? 0);
+        if ($shop_id) {
+            $user = get_userdata($shop_id);
+            if (!$user || !$this->is_shop($shop_id)) {
+                echo '<div class="wrap"><h1>' . esc_html($this->t('Крамницю не знайдено','Shop not found')) . '</h1><p><a href="' . esc_url(admin_url('admin.php?page=hps-shops')) . '">' . esc_html($this->t('← До переліку крамниць','← Back to shops')) . '</a></p></div>';
+                return;
             }
+            $history = get_user_meta($shop_id,'hps_payments',true);
+            if (!is_array($history)) $history = array();
+            $this->paybox_status($shop_id);
+            echo '<div class="wrap"><h1>' . esc_html($this->meta($shop_id,'name',$user->display_name)) . '</h1><p><a href="' . esc_url(admin_url('admin.php?page=hps-shops')) . '">' . esc_html($this->t('← До переліку крамниць','← Back to shops')) . '</a></p>';
+            echo '<div class="card" style="max-width:900px"><h2>' . esc_html($this->t('Дані крамниці','Shop details')) . '</h2><table class="widefat striped"><tbody>';
+            $rows = array($this->t('Власник','Owner')=>$user->display_name,'Email'=>$user->user_email,$this->t('Телефон','Phone')=>$this->meta($shop_id,'phone','—'),$this->t('Сайт','Website')=>$this->meta($shop_id,'site','—'),$this->t('Адреса','Address')=>$this->meta($shop_id,'address','—'),$this->t('Статус заявки','Application status')=>$this->meta($shop_id,'application_status','—'),$this->t('Доступ діє до','Access expires')=>$this->meta($shop_id,'expires','—'),$this->t('Кількість оголошень','Listings')=>(string)$this->listings_count($shop_id));
+            foreach ($rows as $label=>$value) echo '<tr><th style="width:220px">' . esc_html($label) . '</th><td>' . esc_html((string)$value) . '</td></tr>';
+            echo '</tbody></table><p><a class="button" href="' . esc_url(get_edit_user_link($shop_id)) . '">' . esc_html($this->t('Редагувати дані власника','Edit owner profile')) . '</a> <a class="button" href="' . esc_url($this->listings_url($shop_id)) . '" target="_blank" rel="noopener">' . esc_html($this->t('Переглянути оголошення','View listings')) . '</a></p></div>';
+            echo '<h2>' . esc_html($this->t('Історія оплат','Payment history')) . '</h2>';
+            if ($history) {
+                echo '<table class="widefat striped" style="max-width:1100px"><thead><tr><th>' . esc_html($this->t('Сума','Amount')) . '</th><th>' . esc_html($this->t('Дата оплати','Payment date')) . '</th><th>' . esc_html($this->t('Спосіб оплати','Payment method')) . '</th><th>' . esc_html($this->t('Період до','Paid until')) . '</th><th>Ref</th></tr></thead><tbody>';
+                foreach (array_reverse($history) as $p) echo '<tr><td>' . esc_html($p['amount'] ?? '—') . '</td><td>' . esc_html($p['date'] ?? '—') . '</td><td>' . esc_html($this->method_label($p['method'] ?? '')) . '</td><td>' . esc_html($p['until'] ?? '—') . '</td><td>' . esc_html($p['source_key'] ?? '—') . '</td></tr>';
+                echo '</tbody></table>';
+            } else echo '<p>' . esc_html($this->t('Оплат ще не зафіксовано.','No payments recorded yet.')) . '</p>';
+            echo '</div>';
+            return;
         }
-        echo '<div class="wrap"><h1>HivePress Shops</h1><p>' . esc_html($this->t('Зведення оплат і керування крамницями.','Payment summary and shop management.')) . '</p><div class="hps-grid">';
-        foreach ($totals as $method=>$total) echo '<div class="card"><h3>' . esc_html($this->method_label($method)) . '</h3><p class="hps-count">' . (int)$total . '</p></div>';
-        echo '<div class="card"><h3>' . esc_html($this->t('Загальна сума','Total amount')) . '</h3><p class="hps-count">' . esc_html(number_format_i18n($sum,2)) . '</p></div></div>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html($this->t('Крамниця / користувач','Shop / user')) . '</th><th>Email</th><th>' . esc_html($this->t('Сума останньої оплати','Latest payment')) . '</th><th>' . esc_html($this->t('Метод','Method')) . '</th><th>' . esc_html($this->t('Дата','Date')) . '</th><th>' . esc_html($this->t('Діє до','Expires')) . '</th><th>' . esc_html($this->t('Дії','Actions')) . '</th></tr></thead><tbody>';
+        $users = get_users(array('role'=>'shop','number'=>-1,'orderby'=>'display_name','order'=>'ASC'));
+        echo '<div class="wrap"><h1>' . esc_html($this->t('Крамниці','Shops')) . '</h1><p>' . esc_html($this->t('Натисніть назву крамниці, щоб переглянути картку та історію оплат.','Select a shop name to view its details and payment history.')) . '</p>';
+        echo '<table class="widefat striped"><thead><tr><th>' . esc_html($this->t('Крамниця','Shop')) . '</th><th>' . esc_html($this->t('Власник','Owner')) . '</th><th>Email</th><th>' . esc_html($this->t('Остання оплата','Latest payment')) . '</th><th>' . esc_html($this->t('Діє до','Expires')) . '</th><th>' . esc_html($this->t('Оголошення','Listings')) . '</th></tr></thead><tbody>';
         foreach ($users as $user) {
             $history = get_user_meta($user->ID,'hps_payments',true);
             $last = is_array($history) && $history ? end($history) : array();
-            echo '<tr><td><strong>' . esc_html($this->meta($user->ID,'name',$user->display_name)) . '</strong><br>' . esc_html($user->user_login) . '</td><td>' . esc_html($user->user_email) . '</td><td>' . esc_html($last['amount'] ?? '—') . '</td><td>' . esc_html($this->method_label($last['method'] ?? '')) . '</td><td>' . esc_html($last['date'] ?? '—') . '</td><td>' . esc_html($this->meta($user->ID,'expires','—')) . '</td><td><a href="' . esc_url(get_edit_user_link($user->ID)) . '">' . esc_html($this->t('Профіль та оплата','Profile and payment')) . '</a> | <a href="' . esc_url($this->listings_url($user->ID)) . '" target="_blank" rel="noopener">' . esc_html($this->t('Оголошення','Listings')) . '</a></td></tr>';
+            $detail = add_query_arg(array('page'=>'hps-shops','shop_id'=>$user->ID),admin_url('admin.php'));
+            echo '<tr><td><strong><a href="' . esc_url($detail) . '">' . esc_html($this->meta($user->ID,'name',$user->display_name)) . '</a></strong></td><td>' . esc_html($user->display_name) . '</td><td>' . esc_html($user->user_email) . '</td><td>' . esc_html($last['amount'] ?? '—') . '</td><td>' . esc_html($this->meta($user->ID,'expires','—')) . '</td><td>' . (int)$this->listings_count($user->ID) . '</td></tr>';
         }
+        if (!$users) echo '<tr><td colspan="6">' . esc_html($this->t('Крамниць поки немає.','No shops yet.')) . '</td></tr>';
         echo '</tbody></table></div>';
     }
 
