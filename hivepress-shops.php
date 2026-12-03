@@ -444,9 +444,7 @@ final class HPS_Plugin {
             echo '<tr><th>' . esc_html($this->t($label,$key)) . '</th><td><input class="regular-text" type="' . esc_attr($type) . '" name="hps_profile[' . esc_attr($key) . ']" value="' . esc_attr($this->meta($user->ID,$key)) . '"></td></tr>';
         }
         echo '<tr><th>' . esc_html($this->t('Короткий опис','Short description')) . '</th><td><textarea class="large-text" rows="3" maxlength="300" name="hps_profile[description]">' . esc_textarea($this->meta($user->ID,'description')) . '</textarea></td></tr>';
-        echo '</table><h3>' . esc_html($this->t('Додати оплату вручну','Add manual payment')) . '</h3><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="hps_manual_payment"><input type="hidden" name="user_id" value="' . (int)$user->ID . '">';
-        wp_nonce_field('hps_manual_payment');
-        echo '<table class="form-table"><tr><th>' . esc_html($this->t('Сума','Amount')) . '</th><td><input name="amount" type="number" min="0" step="0.01" required></td></tr><tr><th>' . esc_html($this->t('Валюта','Currency')) . '</th><td><input name="currency" value="' . esc_attr($this->t('UAH','USD')) . '" maxlength="5"></td></tr><tr><th>' . esc_html($this->t('Метод оплати','Payment method')) . '</th><td><select name="method"><option value="privat">Privat Envelope</option><option value="cash">' . esc_html($this->t('Готівка','Cash')) . '</option><option value="paypal">PayPal</option><option value="liqpay">LiqPay</option><option value="freemius">Freemius</option></select></td></tr><tr><th>' . esc_html($this->t('Дата оплати','Payment date')) . '</th><td><input type="date" name="date" value="' . esc_attr(current_time('Y-m-d')) . '" required></td></tr><tr><th>' . esc_html($this->t('Дата завершення','Expiry date')) . '</th><td><input type="date" name="until" value="' . esc_attr($this->meta($user->ID,'expires')) . '" required></td></tr></table><button class="button button-primary">' . esc_html($this->t('Зберегти оплату та продовжити термін','Save payment and extend subscription')) . '</button></form>';
+        echo '<tr><th>' . esc_html($this->t('Додати оплату вручну — сума','Add manual payment — amount')) . '</th><td><input name="hps_payment[amount]" type="number" min="0" step="0.01"></td></tr><tr><th>' . esc_html($this->t('Валюта','Currency')) . '</th><td><input name="hps_payment[currency]" value="' . esc_attr($this->t('UAH','USD')) . '" maxlength="5"></td></tr><tr><th>' . esc_html($this->t('Метод оплати','Payment method')) . '</th><td><select name="hps_payment[method]"><option value="privat">Privat Envelope</option><option value="cash">' . esc_html($this->t('Готівка','Cash')) . '</option><option value="paypal">PayPal</option><option value="liqpay">LiqPay</option><option value="freemius">Freemius</option></select></td></tr><tr><th>' . esc_html($this->t('Дата оплати','Payment date')) . '</th><td><input type="date" name="hps_payment[date]" value="' . esc_attr(current_time('Y-m-d')) . '"></td></tr><tr><th>' . esc_html($this->t('Дата завершення','Expiry date')) . '</th><td><input type="date" name="hps_payment[until]" value="' . esc_attr($this->meta($user->ID,'expires')) . '"></td></tr></table><p class="description">' . esc_html($this->t('Заповніть суму, щоб додати оплату; після збереження профілю термін буде оновлено.','Enter an amount to record a payment; saving the profile also updates the expiry date.')) . '</p>';
         if ($history) {
             echo '<h3>' . esc_html($this->t('Історія оплат','Payment history')) . '</h3><table class="widefat striped"><tr><th>' . esc_html($this->t('Дата','Date')) . '</th><th>' . esc_html($this->t('Сума','Amount')) . '</th><th>' . esc_html($this->t('Метод','Method')) . '</th><th>' . esc_html($this->t('Діє до','Expires')) . '</th></tr>';
             foreach (array_reverse($history) as $p) echo '<tr><td>' . esc_html($p['date'] ?? '') . '</td><td>' . esc_html($p['amount'] ?? '') . '</td><td>' . esc_html($this->method_label($p['method'] ?? '')) . '</td><td>' . esc_html($p['until'] ?? '') . '</td></tr>';
@@ -466,6 +464,27 @@ final class HPS_Plugin {
             update_user_meta($uid,'hps_address',sanitize_text_field($profile['address'] ?? ''));
             $description = sanitize_textarea_field($profile['description'] ?? '');
             update_user_meta($uid,'hps_description',function_exists('mb_substr') ? mb_substr($description,0,300) : substr($description,0,300));
+        }
+        if (isset($_POST['hps_payment']) && is_array($_POST['hps_payment'])) {
+            $payment = wp_unslash($_POST['hps_payment']);
+            $amount_raw = trim((string)($payment['amount'] ?? ''));
+            if ('' !== $amount_raw && is_numeric($amount_raw) && (float)$amount_raw >= 0) {
+                $date = sanitize_text_field($payment['date'] ?? current_time('Y-m-d'));
+                $until = sanitize_text_field($payment['until'] ?? '');
+                if (preg_match('/^\\d{4}-\\d{2}-\\d{2}$/',$date) && preg_match('/^\\d{4}-\\d{2}-\\d{2}$/',$until)) {
+                    $currency = strtoupper(sanitize_text_field($payment['currency'] ?? 'UAH'));
+                    $method = sanitize_key($payment['method'] ?? 'cash');
+                    if (!in_array($method,array('privat','cash','paypal','liqpay','freemius'),true)) $method='cash';
+                    $history = get_user_meta($uid,'hps_payments',true);
+                    if (!is_array($history)) $history=array();
+                    $amount = (float)$amount_raw;
+                    $history[] = array('amount'=>number_format($amount,2,'.','').' '.$currency,'amount_numeric'=>$amount,'currency'=>$currency,'method'=>$method,'date'=>$date,'until'=>$until,'source_key'=>'manual:'.wp_generate_uuid4());
+                    update_user_meta($uid,'hps_payments',$history);
+                    update_user_meta($uid,'hps_expires',$until);
+                    update_user_meta($uid,'hps_application_status','approved');
+                    if (!$this->is_shop($uid)) $user->add_role('shop');
+                }
+            }
         }
         $roles = (array)$user->roles;
         if (!empty($_POST['hps_assign_shop']) && !in_array('shop',$roles,true)) {
