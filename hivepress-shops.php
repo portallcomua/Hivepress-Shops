@@ -389,6 +389,7 @@ final class HPS_Plugin {
         $users = get_users(array('role'=>'shop','fields'=>array('ID','user_email')));
         $today = current_time('Y-m-d');
         foreach ($users as $user) {
+            $this->paybox_status($user->ID);
             $end = $this->meta($user->ID,'expires');
             if (!$end) continue;
             $diff = (int)floor((strtotime($end) - strtotime($today)) / DAY_IN_SECONDS);
