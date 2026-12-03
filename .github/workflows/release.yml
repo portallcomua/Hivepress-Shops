@@ -1,0 +1,22 @@
+name: Build and publish plugin
+on:
+  push:
+    tags:
+      - 'v*'
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package WordPress plugin
+        run: |
+          mkdir -p dist/hivepress-shops
+          cp hivepress-shops.php readme.txt dist/hivepress-shops/
+          cd dist && zip -r ../hivepress-shops.zip hivepress-shops
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" hivepress-shops.zip --title "HivePress Shops ${GITHUB_REF_NAME}" --notes "WordPress plugin release."
