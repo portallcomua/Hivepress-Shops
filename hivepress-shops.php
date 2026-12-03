@@ -299,11 +299,12 @@ final class HPS_Plugin {
             if (!is_array($history)) $history = array();
             $known = array_column($history,'source_key');
             if (!in_array($payment_key,$known,true)) {
-                $history[] = array('source_key'=>$payment_key,'amount'=>$row['payment_amount'].' '.$row['payment_currency'],'method'=>('privat_konvert' === $row['environment'] ? 'privat' : 'freemius'),'date'=>substr($row['updated_at'],0,10),'until'=>$row['expires'] ? wp_date('Y-m-d',(int)$row['expires']) : $this->t('Безстроково','Lifetime'));
+                $history[] = array('source_key'=>$payment_key,'amount'=>$row['payment_amount'].' '.$row['payment_currency'],'amount_numeric'=>(float)$row['payment_amount'],'currency'=>$row['payment_currency'],'method'=>('privat_konvert' === $row['environment'] ? 'privat' : 'freemius'),'date'=>substr($row['updated_at'],0,10),'until'=>$row['expires'] ? wp_date('Y-m-d',(int)$row['expires']) : $this->t('Безстроково','Lifetime'));
                 update_user_meta($uid,'hps_payments',$history);
             }
         }
         if (!empty($state['expires'])) update_user_meta($uid,'hps_expires',wp_date('Y-m-d',(int)$state['expires']));
+        elseif (isset($state['state']) && 'unlimited' === $state['state']) delete_user_meta($uid,'hps_expires');
         return $state;
     }
 
