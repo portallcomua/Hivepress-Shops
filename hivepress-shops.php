@@ -34,6 +34,7 @@ final class HPS_Plugin {
         $this->lang = (0 === strpos(strtolower((string)$locale), 'uk')) ? 'uk' : 'en';
         add_action('init', array($this, 'register_role'));
         add_action('init', array($this, 'register_shortcodes'));
+        add_action('init', array($this, 'sync_pages'), 25);
         add_action('init', array($this, 'handle_frontend'));
         add_action('admin_menu', array($this, 'admin_menu'));
         add_action('show_user_profile', array($this, 'user_profile_fields'));
@@ -124,6 +125,32 @@ final class HPS_Plugin {
         if (!wp_next_scheduled('hps_expiry_check')) wp_schedule_event(time()+3600, 'daily', 'hps_expiry_check');
         update_option('hps_db_version', HPS_VERSION, false);
         flush_rewrite_rules();
+    }
+
+    public function sync_pages() {
+        $pages = array(
+            'shop-application' => array('[hps_apply]', 'Заявка на створення крамниці', 'Apply for a shop'),
+            'shop-account' => array('[hps_account]', 'Кабінет крамниці', 'Shop account'),
+            'shops' => array('[hps_shops]', 'Крамниці', 'Shops'),
+            'shop-instructions' => array('[hps_instructions]', 'Інструкція для крамниць', 'Shop instructions'),
+        );
+        foreach ($pages as $slug => $data) {
+            $page = get_page_by_path($slug, OBJECT, 'page');
+            if (!$page) {
+                $id = wp_insert_post(array('post_type'=>'page','post_status'=>'publish','post_name'=>$slug,'post_title'=>$this->t($data[1],$data[2]),'post_content'=>$data[0]));
+                if ($id && !is_wp_error($id)) update_post_meta($id,'_hps_managed_page',$slug);
+                continue;
+            }
+            if (false === strpos($page->post_content,$data[0])) {
+                wp_update_post(array('ID'=>$page->ID,'post_content'=>trim($page->post_content . "\\n\\n" . $data[0])));
+            }
+            $managed = get_post_meta($page->ID,'_hps_managed_page',true);
+            if ($managed === $slug || in_array($page->post_title,array($data[1],$data[2]),true)) {
+                update_post_meta($page->ID,'_hps_managed_page',$slug);
+                $title = $this->t($data[1],$data[2]);
+                if ($page->post_title !== $title) wp_update_post(array('ID'=>$page->ID,'post_title'=>$title));
+            }
+        }
     }
 
     public function deactivate() {
