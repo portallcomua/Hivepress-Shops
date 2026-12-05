@@ -1660,7 +1660,7 @@ final class HPS_Plugin {
             return '';
         }
 
-        $ref = trim((string) $ref, " \\t\\n\\r\\0\\x0B\\\"'");
+        $ref = trim((string) $ref, " \t\n\r\0\x0B\"'");
         $ref = rawurldecode($ref);
         $candidate = '';
 
@@ -1675,7 +1675,7 @@ final class HPS_Plugin {
             $relative = ltrim(substr($url_path, strlen($base_path)), '/');
             $candidate = $base . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
         } else {
-            $normalized = str_replace('\\\\', '/', $ref);
+            $normalized = str_replace('\\', '/', $ref);
             if (preg_match('#^[A-Za-z]:/#', $normalized) || (0 === strpos($normalized, '/') && !preg_match('#^/(?:wp-content/)?uploads?/#i', $normalized))) {
                 $candidate = $ref;
             } else {
