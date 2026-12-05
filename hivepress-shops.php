@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HivePress Shops
  * Description: Shop directory, seller cabinet, subscription payments and Voice ADD bulk listing tools for HivePress.
- * Version: 1.3.1
+ * Version: 1.4.0
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -14,7 +14,7 @@
  */
 if (!defined('ABSPATH')) exit;
 
-define('HPS_VERSION', '1.3.1');
+define('HPS_VERSION', '1.4.0');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
@@ -34,7 +34,7 @@ final class HPS_Plugin {
         $this->lang = (0 === strpos(strtolower((string)$locale), 'uk')) ? 'uk' : 'en';
         add_action('init', array($this, 'register_role'));
         add_action('init', array($this, 'register_shortcodes'));
-        add_action('init', array($this, 'sync_pages'), 25);
+        add_action('init', array($this, 'maybe_upgrade'), 25);
         add_action('init', array($this, 'handle_frontend'));
         add_action('admin_menu', array($this, 'admin_menu'));
         add_action('show_user_profile', array($this, 'user_profile_fields'));
@@ -127,6 +127,13 @@ final class HPS_Plugin {
         flush_rewrite_rules();
     }
 
+    public function maybe_upgrade() {
+        if (get_option('hps_db_version') !== HPS_VERSION) {
+            $this->sync_pages();
+            update_option('hps_db_version', HPS_VERSION, false);
+        }
+    }
+
     public function sync_pages() {
         $pages = array(
             'shop-application' => array('[hps_apply]', 'Заявка на створення крамниці', 'Apply for a shop'),
@@ -159,9 +166,8 @@ final class HPS_Plugin {
     }
 
     public function paybox_service() {
-        if (function_exists('upb_register_service')) {
-            upb_register_service(HPS_SERVICE, 'HivePress Shops', array('service_type'=>'license','enabled'=>1,'days'=>30));
-        }
+        $register = '\\UAPM\\PayBox\\upb_register_service';
+        if (function_exists($register)) call_user_func($register, HPS_SERVICE, 'HivePress Shops', array('service_type'=>'license','enabled'=>1,'days'=>30));
     }
 
     private function page_url($slug) {
@@ -284,9 +290,8 @@ final class HPS_Plugin {
     }
 
     private function paybox_service_id() {
-        if (function_exists('upb_service_id')) return (int)upb_service_id(HPS_SERVICE);
-        if (function_exists('upb_service_id')) return (int)upb_service_id(HPS_SERVICE);
-        return 0;
+        $fn = '\\UAPM\\PayBox\\upb_service_id';
+        return function_exists($fn) ? (int)call_user_func($fn, HPS_SERVICE) : 0;
     }
 
     private function freemius_checkout_url($uid) {
@@ -295,10 +300,11 @@ final class HPS_Plugin {
             $service = call_user_func('\\UAPM\\PayBox\\UPB_Services::get', $id);
             if ($service) {
                 $url = call_user_func('\\UAPM\\PayBox\\UPB_Freemius::checkout_url', $service);
-                if ($url) return add_query_arg(array('user_email'=>get_userdata($uid)->user_email,'readonly_user'=>'true'),$url);
+                $user = get_userdata($uid);
+                if ($url && $user instanceof WP_User && is_email($user->user_email)) return add_query_arg(array('user_email'=>$user->user_email,'readonly_user'=>'true'),$url);
             }
         }
-        return $this->setting('freemius_url');
+        return '';
     }
 
     private function privat_checkout_url() {
@@ -309,7 +315,7 @@ final class HPS_Plugin {
                 return esc_url_raw($service['privat_konvert_url']);
             }
         }
-        return $this->setting('privat_url');
+        return '';
     }
 
     private function paybox_status($uid) {
@@ -318,7 +324,9 @@ final class HPS_Plugin {
         $state = call_user_func('\\UAPM\\PayBox\\UPB_Premium::state', (int)$uid, $id);
         global $wpdb;
         $table = $wpdb->prefix . 'upb_licenses';
-        $email = sanitize_email(get_userdata($uid)->user_email);
+        $user = get_userdata($uid);
+        if (!$user instanceof WP_User) return array();
+        $email = sanitize_email($user->user_email);
         $row = $wpdb->get_row($wpdb->prepare("SELECT license_id,status,expires,environment,payment_amount,payment_currency,updated_at FROM {$table} WHERE service_id=%d AND LOWER(email)=LOWER(%s) AND status='active' ORDER BY updated_at DESC,id DESC LIMIT 1", $id, $email), ARRAY_A);
         if ($row) {
             $payment_key = 'upb:' . $row['license_id'] . ':' . $row['updated_at'];
@@ -362,9 +370,9 @@ final class HPS_Plugin {
         }
         $freemius_url = $this->freemius_checkout_url($uid);
         $privat_url = $this->privat_checkout_url();
-        $paypal_url = $this->setting('paypal_url');
-        $import_url = admin_url('admin.php?page=vahp_main#va_csv');
-        $template_url = add_query_arg(array('action'=>'vahp_export','nonce'=>wp_create_nonce('vahp_nonce'),'tpl'=>'1'),admin_url('admin-ajax.php'));
+        $paypal_url = '';
+        $import_url = '';
+        $template_url = '';
         ob_start();
         echo $this->styles() . '<div class="hps-wrap"><h2>' . esc_html($this->t('Кабінет крамниці','Shop account')) . '</h2>';
         if (shortcode_exists('ua_hpnp_seller_orders')) { echo do_shortcode('[ua_hpnp_seller_orders]'); }
@@ -382,7 +390,7 @@ final class HPS_Plugin {
         }
         if (!$freemius_url && ('uk' !== $this->lang || (!$privat_url && !$paypal_url))) echo '<p class="hps-muted">' . esc_html($this->t('Посилання на оплату ще не налаштовані адміністратором.','Payment links have not been configured by the site administrator.')) . '</p>';
         echo '<p class="hps-muted">' . esc_html($this->t('Платежі Freemius синхронізуються через UA Project Manager / Pay Box. Приват Конверт і готівку адміністратор додає вручну після перевірки.','Freemius payments sync through UA Project Manager / Pay Box. Privat Envelope and cash payments are entered manually by the administrator after verification.')) . '</p></section>';
-        echo '<section class="hps-card"><h3>' . esc_html($this->t('Масове додавання оголошень','Bulk listing management')) . '</h3><a class="hps-btn" href="' . esc_url($import_url) . '">' . esc_html($this->t('Відкрити імпорт / експорт','Open import / export')) . '</a><a class="hps-btn" href="' . esc_url($template_url) . '">' . esc_html($this->t('Скачати шаблон Excel/CSV','Download Excel/CSV template')) . '</a><a class="hps-btn" href="' . esc_url($this->page_url('shop-instructions')) . '">' . esc_html($this->t('Інструкція','Instructions')) . '</a><p class="hps-muted">' . esc_html($this->t('Для масового імпорту потрібен активний Voice ADD for HivePress. На сторінці плагіна відкрийте блок CSV та натисніть «Шаблон CSV» або «Імпортувати CSV».','Voice ADD for HivePress must be active. On its page, use the CSV block and click “CSV template” or “Import CSV”.')) . '</p></section>';
+        echo '<section class="hps-card"><h3>' . esc_html($this->t('Масове додавання оголошень','Bulk listing management')) . '</h3><p class="hps-muted">' . esc_html($this->t('Старі посилання Voice ADD вимкнено: вони вели в адмінку та не гарантували ізоляцію оголошень за власником. Безпечний імпорт/експорт буде доступний після завершення окремого фронтенд-модуля.','Legacy Voice ADD links are disabled because they opened wp-admin and did not guarantee strict ownership isolation. A secure front-end import/export module will be added separately.')) . '</p></section>';
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Історія оплат','Payment history')) . '</h3><div class="hps-overflow"><table class="hps-table"><thead><tr><th>' . esc_html($this->t('Дата','Date')) . '</th><th>' . esc_html($this->t('Сума','Amount')) . '</th><th>' . esc_html($this->t('Метод','Method')) . '</th><th>' . esc_html($this->t('Діє до','Expires')) . '</th></tr></thead><tbody>' . ($rows ?: '<tr><td colspan="4">' . esc_html($this->t('Оплат поки немає.','No payments recorded yet.')) . '</td></tr>') . '</tbody></table></div></section></div>';
         return ob_get_clean();
     }
@@ -443,8 +451,8 @@ final class HPS_Plugin {
     }
 
     public function admin_menu() {
-        add_menu_page('HivePress Shops',$this->t('Крамниці','Shops'),'manage_options','hps-shops',array($this,'admin_page'),'dashicons-store',58);
-        add_submenu_page('hps-shops',$this->t('Оплати та налаштування','Payments & settings'),$this->t('Оплати та налаштування','Payments & settings'),'manage_options','hps-settings',array($this,'settings_page'));
+        add_menu_page('HivePress Shops v' . HPS_VERSION,$this->t('Крамниці','Shops'),'manage_options','hps-shops',array($this,'admin_page'),'dashicons-store',58);
+        add_submenu_page('hps-shops',$this->t('Оплати та налаштування','Payments & settings') . ' v' . HPS_VERSION,$this->t('Оплати та налаштування','Payments & settings'),'manage_options','hps-settings',array($this,'settings_page'));
     }
 
     public function admin_page() {
@@ -588,25 +596,11 @@ final class HPS_Plugin {
 
     public function settings_page() {
         if (!$this->can_manage()) return;
-        if (isset($_POST['hps_settings_save'])) {
-            check_admin_referer('hps_settings');
-            $keys = array('freemius_url','privat_url','paypal_url','liqpay_url');
-            $settings = array();
-            foreach ($keys as $key) $settings[$key] = esc_url_raw(wp_unslash($_POST[$key] ?? ''));
-            update_option('hps_settings',$settings,false);
-            echo '<div class="notice notice-success"><p>' . esc_html($this->t('Налаштування збережено.','Settings saved.')) . '</p></div>';
-        }
-        echo '<div class="wrap"><h1>' . esc_html($this->t('Оплати HivePress Shops','HivePress Shops payments')) . '</h1><form method="post">';
-        wp_nonce_field('hps_settings');
-        $fields = array(
-            'freemius_url'=>$this->t('Посилання Freemius Checkout','Freemius Checkout URL'),
-            'privat_url'=>$this->t('Посилання на Приват Конверт','Privat Envelope URL'),
-            'paypal_url'=>'PayPal URL',
-            'liqpay_url'=>'LiqPay URL',
-        );
-        foreach ($fields as $key=>$label) echo '<p><label><strong>' . esc_html($label) . '</strong><br><input class="regular-text" type="url" name="' . esc_attr($key) . '" value="' . esc_attr($this->setting($key)) . '"></label></p>';
-        echo '<p class="description">' . esc_html($this->t('Для Freemius автоматичне продовження має бути налаштоване в UA Project Manager → UA Pay Box для послуги hivepress-shops. Плагін не зберігає Freemius секрети та не дублює їх.','For automatic Freemius renewals, configure the hivepress-shops service in UA Project Manager → UA Pay Box. This plugin does not store or duplicate Freemius secrets.')) . '</p>';
-        echo '<p><button class="button button-primary" name="hps_settings_save" value="1">' . esc_html($this->t('Зберегти','Save')) . '</button> <a class="button" href="' . esc_url($this->page_url('shop-instructions')) . '">' . esc_html($this->t('Відкрити інструкцію','Open instructions')) . '</a></p></form></div>';
+        echo '<div class="wrap"><h1>' . esc_html($this->t('Оплати HivePress Shops','HivePress Shops payments')) . ' <span style="font-size:13px;color:#646970;font-weight:400">v' . esc_html(HPS_VERSION) . '</span></h1>';
+        $id = $this->paybox_service_id();
+        echo '<div class="notice notice-info inline"><p>' . esc_html($this->t('Оплати та автоматичне продовження налаштовуються централізовано в UA Project Manager → UA Pay Box → Послуги. Тут не потрібно вводити окремі посилання чи секрети.','Payments and automatic renewals are managed centrally in UA Project Manager → UA Pay Box → Services. No separate URLs or secrets are required here.')) . '</p></div>';
+        echo '<table class="form-table"><tr><th>' . esc_html($this->t('Послуга Pay Box','Pay Box service')) . '</th><td><code>hivepress-shops</code></td></tr><tr><th>' . esc_html($this->t('ID послуги','Service ID')) . '</th><td>' . ($id ? (int)$id : esc_html($this->t('Не зареєстрована — перевірте UA Project Manager','Not registered — check UA Project Manager'))) . '</td></tr></table>';
+        echo '<p><a class="button" href="' . esc_url($this->page_url('shop-instructions')) . '">' . esc_html($this->t('Відкрити інструкцію','Open instructions')) . '</a></p></div>';
     }
 
     public function updater() {
@@ -637,7 +631,7 @@ final class HPS_Plugin {
             }
         }
         $version=ltrim($tag,'vV');
-        if (!preg_match('/^\d+\.\d+\.\d+$/',$version)) return null;
+        if (!preg_match('/^\d+(?:\.\d+){1,2}$/',$version)) return null;
         $package='https://github.com/'.HPS_REPO.'/releases/latest/download/hivepress-shops.zip';
         $release=array('version'=>$version,'url'=>$release_url,'package'=>$package);
         set_transient('hps_latest_release',$release,15*MINUTE_IN_SECONDS);
@@ -646,7 +640,7 @@ final class HPS_Plugin {
     public function check_update($transient) {
         if (!is_object($transient) || empty($transient->checked)) return $transient;
         $release=$this->latest_release();
-        if ($release && version_compare(HPS_VERSION,$release['version'],'<')) {
+        if ($release && is_array($transient->response) && version_compare(HPS_VERSION,$release['version'],'<')) {
             $transient->response[HPS_BASENAME]=(object)array('slug'=>'hivepress-shops','plugin'=>HPS_BASENAME,'new_version'=>$release['version'],'url'=>$release['url'],'package'=>$release['package']);
         }
         return $transient;
