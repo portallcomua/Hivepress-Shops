@@ -919,7 +919,7 @@ final class HPS_Plugin {
         ob_start();
         echo '<section class="hps-card" id="hps-csv-root">';
         echo '<h3>' . esc_html($this->t('Масове завантаження та експорт оголошень (CSV)', 'Bulk CSV import & export')) . '</h3>';
-        echo '<p class="hps-muted">' . esc_html($this->t('Скачайте примірник файлу CSV з актуальними колонками та атрибутами сайту, заповніть свої товари і завантажте файл назад. Імпорт та оновлення працюють лише для оголошень вашої крамниці.', 'Download a CSV sample file with the site columns and attributes, fill in your listings, and upload the file back. All imports and updates are strictly limited to your own shop listings.')) . '</p>';
+        echo '<p class="hps-muted">' . esc_html($this->t('Скачайте примірник CSV, заповніть оголошення та завантажте файл. Для кількох фото використовуйте колонку «Зображення» і розділяйте значення символом |, наприклад: books/cover.jpg|books/back.jpg. Підтримуються шляхи з папки uploads/books, URL та ID вкладень; до 8 фото на оголошення. Імпорт та оновлення працюють лише для оголошень вашої крамниці.', 'Download the CSV sample, fill in your listings, and upload it. For multiple photos, use the Images column and separate references with |, for example: books/cover.jpg|books/back.jpg. Uploads/books paths, URLs and attachment IDs are supported; up to 8 photos per listing. Imports and updates are limited to your own shop listings.')) . '</p>';
 
         // Step 1: Download template & Export
         echo '<div class="hps-actions">';
