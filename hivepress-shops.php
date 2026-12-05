@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HivePress Shops
  * Description: Shop directory, application workflow, seller cabinet, UA Pay Box subscriptions and frontend CSV import/export for HivePress.
- * Version: 1.5.0
+ * Version: 1.5.1
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('HPS_VERSION', '1.5.0');
+define('HPS_VERSION', '1.5.1');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
