@@ -4,7 +4,7 @@ Tags: hivepress, shops, seller, directory
 Requires at least: 6.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.4.2
+Stable tag: 1.4.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -20,10 +20,10 @@ Shop users do not have CSV import/export tools. Bulk listing uploads and updates
 
 == Changelog ==
 
-= 1.4.2 =
+= 1.4.3 =
 * Place the shop contacts block in HivePress listing page_content using the supported listing_view_page template hook.
 
-= 1.4.2 =
+= 1.4.3 =
 * Synchronize the Shop role with HivePress hp_vendor.
 * Hide expired shops from the public directory.
 * Show buyer orders in the general seller and shop accounts.
