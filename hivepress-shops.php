@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HivePress Shops
  * Description: Shop directory, seller cabinet, subscription payments and Voice ADD bulk listing tools for HivePress.
- * Version: 1.3.0
+ * Version: 1.3.1
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -14,7 +14,7 @@
  */
 if (!defined('ABSPATH')) exit;
 
-define('HPS_VERSION', '1.3.0');
+define('HPS_VERSION', '1.3.1');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
@@ -338,7 +338,18 @@ final class HPS_Plugin {
     public function account() {
         if (!is_user_logged_in()) return $this->styles() . '<div class="hps-wrap">' . esc_html($this->t('Увійдіть, щоб відкрити кабінет крамниці.','Log in to access the shop account.')) . '</div>';
         $uid = get_current_user_id();
-        if (!$this->is_shop($uid)) return $this->styles() . '<div class="hps-wrap">' . esc_html($this->t('Вашу заявку ще не схвалено або роль «Крамниця» не призначена.','Your application is pending or the Shop role has not been assigned.')) . '<p><a class="hps-btn" href="' . esc_url($this->page_url('shop-application')) . '">' . esc_html($this->t('Заповнити заявку','Complete application')) . '</a></p></div>';
+        if (!$this->is_shop($uid)) {
+            $listings_url = $this->listings_url($uid);
+            $output = $this->styles() . '<div class="hps-wrap"><h2>' . esc_html($this->t('Мій кабінет продавця','My seller account')) . '</h2>';
+            $output .= '<section class="hps-card"><h3>' . esc_html($this->t('Мої оголошення','My listings')) . '</h3><p>' . esc_html($this->t('Керуйте своїми оголошеннями та замовленнями в одному місці.','Manage your listings and orders in one place.')) . '</p><a class="hps-btn" href="' . esc_url($listings_url) . '">' . esc_html($this->t('Переглянути мої оголошення','View my listings')) . '</a></section>';
+            if (shortcode_exists('ua_hpnp_seller_orders')) {
+                $output .= do_shortcode('[ua_hpnp_seller_orders]');
+            } else {
+                $output .= '<section class="hps-card"><p>' . esc_html($this->t('Для керування доставкою активуйте плагін UA HP Nova Poshta.','Activate UA HP Nova Poshta to manage delivery orders.')) . '</p></section>';
+            }
+            $output .= '</div>';
+            return $output;
+        }
         $state = $this->paybox_status($uid);
         $end = $this->meta($uid,'expires');
         $days = $end ? max(0,(int)floor((strtotime($end . ' 23:59:59') - current_time('timestamp')) / DAY_IN_SECONDS)) : 0;
