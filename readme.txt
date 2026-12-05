@@ -4,7 +4,7 @@ Tags: hivepress, shops, seller, csv, import, directory
 Requires at least: 6.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.5.0
+Stable tag: 1.5.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -19,6 +19,12 @@ HivePress shop directory, application workflow, seller cabinet and frontend CSV 
 * Both ordinary sellers and shops see their Nova Poshta orders inside `/shop-account/`.
 
 == Changelog ==
+
+= 1.5.1 =
+* Import photos directly from local files in wp-content/uploads/books without HTTP sideloading.
+* Accept photo references as attachment IDs, absolute URLs, uploads-relative paths, same-site uploads URLs, and filenames located in uploads/books.
+* Support multiple photos in one CSV cell separated by | (up to 8 photos per listing).
+* Include assets in the installable ZIP package.
 
 = 1.5.0 =
 * Implement full built-in frontend CSV template download, listing export and batch CSV import with column mapping and strict per-seller ownership isolation.
