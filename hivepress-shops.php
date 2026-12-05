@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HivePress Shops
  * Description: Shop directory, seller cabinet, subscription payments and Voice ADD bulk listing tools for HivePress.
- * Version: 1.2.0
+ * Version: 1.3.0
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -14,7 +14,7 @@
  */
 if (!defined('ABSPATH')) exit;
 
-define('HPS_VERSION', '1.2.0');
+define('HPS_VERSION', '1.3.0');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
@@ -356,6 +356,7 @@ final class HPS_Plugin {
         $template_url = add_query_arg(array('action'=>'vahp_export','nonce'=>wp_create_nonce('vahp_nonce'),'tpl'=>'1'),admin_url('admin-ajax.php'));
         ob_start();
         echo $this->styles() . '<div class="hps-wrap"><h2>' . esc_html($this->t('Кабінет крамниці','Shop account')) . '</h2>';
+        if (shortcode_exists('ua_hpnp_seller_orders')) { echo do_shortcode('[ua_hpnp_seller_orders]'); }
         if (isset($_GET['hps_saved'])) echo $this->notice($this->t('Дані оновлено.','Details updated.'));
         echo '<div class="hps-grid"><section class="hps-card"><h3>' . esc_html($this->meta($uid,'name')) . '</h3>' . $this->logo_html($uid) . '<p>' . esc_html($this->meta($uid,'email')) . '</p><p><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/','',$this->meta($uid,'phone'))) . '">' . esc_html($this->meta($uid,'phone')) . '</a></p><p>' . esc_html($this->meta($uid,'address')) . '</p><a class="hps-btn" href="' . esc_url($this->page_url('shop-application')) . '">' . esc_html($this->t('Редагувати дані','Edit details')) . '</a></section>';
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Мої оголошення','My listings')) . '</h3><div class="hps-count">' . (int)$count . '</div><a class="hps-btn" href="' . esc_url($this->listings_url($uid)) . '">' . esc_html($this->t('Переглянути оголошення','View listings')) . '</a></section>';
