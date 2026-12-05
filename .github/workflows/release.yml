@@ -22,6 +22,7 @@ jobs:
         run: |
           mkdir -p dist/hivepress-shops
           cp hivepress-shops.php readme.txt dist/hivepress-shops/
+          if [ -d assets ]; then cp -R assets dist/hivepress-shops/; fi
           cd dist
           zip -r ../hivepress-shops.zip hivepress-shops
           unzip -t ../hivepress-shops.zip
