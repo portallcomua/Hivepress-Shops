@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HivePress Shops
  * Description: Shop directory, seller cabinet and UA Pay Box subscription integration for HivePress.
- * Version: 1.4.0
+ * Version: 1.4.1
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -14,7 +14,7 @@
  */
 if (!defined('ABSPATH')) exit;
 
-define('HPS_VERSION', '1.4.0');
+define('HPS_VERSION', '1.4.1');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
@@ -23,6 +23,7 @@ define('HPS_SERVICE', 'hivepress-shops');
 final class HPS_Plugin {
     private static $instance = null;
     private $lang = 'uk';
+    private $contacts_template_rendered = false;
 
     public static function instance() {
         if (null === self::$instance) self::$instance = new self();
@@ -33,6 +34,10 @@ final class HPS_Plugin {
         $locale = function_exists('determine_locale') ? determine_locale() : get_locale();
         $this->lang = (0 === strpos(strtolower((string)$locale), 'uk')) ? 'uk' : 'en';
         add_action('init', array($this, 'register_role'));
+        add_action('init', array($this, 'sync_shop_vendor_roles'), 99);
+        add_action('add_user_role', array($this, 'sync_vendor_role'), 10, 2);
+        add_action('remove_user_role', array($this, 'sync_vendor_role'), 10, 2);
+        add_action('set_user_role', array($this, 'sync_vendor_role'), 10, 3);
         add_action('init', array($this, 'register_shortcodes'));
         add_action('init', array($this, 'maybe_upgrade'), 25);
         add_action('init', array($this, 'handle_frontend'));
@@ -46,6 +51,7 @@ final class HPS_Plugin {
         add_action('admin_post_hps_manual_payment', array($this, 'manual_payment'));
         add_action('hps_expiry_check', array($this, 'expiry_check'));
         add_action('wp', array($this, 'schedule'));
+        add_filter('hivepress/v1/templates/listing_view_page', array($this, 'listing_contacts_template'), 100);
         add_filter('the_content', array($this, 'listing_contacts'), 30);
         add_action('admin_init', array($this, 'updater'));
         add_action('upgrader_process_complete', array($this, 'clear_update_cache'), 10, 2);
@@ -58,6 +64,29 @@ final class HPS_Plugin {
         return $u && in_array('shop', (array)$u->roles, true);
     }
     private function can_manage() { return current_user_can('manage_options'); }
+
+    public function sync_vendor_role($user_id, $role = '', $old_roles = array()) {
+        $user = get_userdata((int)$user_id);
+        if (!$user || !get_role('hp_vendor')) return;
+        $has_shop = in_array('shop', (array)$user->roles, true);
+        $has_vendor = in_array('hp_vendor', (array)$user->roles, true);
+        if ($has_shop && !$has_vendor) {
+            $user->add_role('hp_vendor');
+        } elseif (!$has_shop && $has_vendor) {
+            $user->remove_role('hp_vendor');
+        }
+    }
+
+    public function sync_shop_vendor_roles() {
+        if (!get_role('hp_vendor')) return;
+        $users = get_users(array('role' => 'shop', 'fields' => 'ID', 'number' => -1));
+        foreach ($users as $user_id) $this->sync_vendor_role($user_id);
+    }
+
+    private function shop_is_expired($uid) {
+        $end = trim((string)$this->meta($uid, 'expires'));
+        return (bool)($end && preg_match('/^\d{4}-\d{2}-\d{2}$/', $end) && $end < current_time('Y-m-d'));
+    }
     private function meta($uid, $key, $default = '') {
         $value = get_user_meta((int)$uid, 'hps_' . $key, true);
         return '' === $value || null === $value ? $default : $value;
@@ -90,13 +119,11 @@ final class HPS_Plugin {
             $role->add_cap('read');
             $role->add_cap('upload_files');
         }
-        // Voice ADD exposes its CSV tools to roles listed in this option.
+        // Shop owners do not receive Voice ADD bulk import/export access.
         if (function_exists('vahpp_setup')) {
             $roles = (array)get_option('vahp_allowed_roles', array('administrator','vahp_manager'));
-            if (!in_array('shop', $roles, true)) {
-                $roles[] = 'shop';
-                update_option('vahp_allowed_roles', array_values(array_unique($roles)));
-            }
+            $roles = array_values(array_diff($roles, array('shop')));
+            update_option('vahp_allowed_roles', $roles);
         }
     }
 
@@ -280,6 +307,7 @@ final class HPS_Plugin {
         echo '<div class="hps-overflow hps-view" id="' . esc_attr($table_id) . '"><table class="hps-table"><thead><tr><th></th><th>' . esc_html($this->t('Магазин','Shop')) . '</th><th>' . esc_html($this->t('Адреса','Address')) . '</th><th>' . esc_html($this->t('Телефон','Phone')) . '</th><th>' . esc_html($this->t('Опис','Description')) . '</th></tr></thead><tbody>';
         $cards = '';
         foreach ($users as $user) {
+            if ($this->shop_is_expired((int)$user->ID)) continue;
             $uid = (int)$user->ID;
             if ('approved' === $this->meta($uid,'application_status','approved') || $this->is_shop($uid)) {
                 $name = $this->meta($uid,'name',$user->display_name);
@@ -362,7 +390,11 @@ final class HPS_Plugin {
             $output .= '<section class="hps-card"><h3>' . esc_html($this->t('Мої оголошення','My listings')) . '</h3><p>' . esc_html($this->t('Керуйте своїми оголошеннями та замовленнями в одному місці.','Manage your listings and orders in one place.')) . '</p><a class="hps-btn" href="' . esc_url($listings_url) . '">' . esc_html($this->t('Переглянути мої оголошення','View my listings')) . '</a> <a class="hps-btn" href="' . esc_url($this->page_url('shop-application')) . '">' . esc_html($this->t('Подати заявку на Крамницю','Apply for a Shop')) . '</a></section>';
             if (shortcode_exists('ua_hpnp_seller_orders')) {
                 $output .= do_shortcode('[ua_hpnp_seller_orders]');
-            } else {
+            }
+            if (shortcode_exists('ua_hpnp_buyer_orders')) {
+                $output .= do_shortcode('[ua_hpnp_buyer_orders]');
+            }
+            if (!shortcode_exists('ua_hpnp_seller_orders')) {
                 $output .= '<section class="hps-card"><p>' . esc_html($this->t('Для керування доставкою активуйте плагін UA HP Nova Poshta.','Activate UA HP Nova Poshta to manage delivery orders.')) . '</p></section>';
             }
             $output .= '</div>';
@@ -384,6 +416,7 @@ final class HPS_Plugin {
         ob_start();
         echo $this->styles() . '<div class="hps-wrap"><h2>' . esc_html($this->t('Кабінет крамниці','Shop account')) . '</h2>';
         if (shortcode_exists('ua_hpnp_seller_orders')) { echo do_shortcode('[ua_hpnp_seller_orders]'); }
+        if (shortcode_exists('ua_hpnp_buyer_orders')) { echo do_shortcode('[ua_hpnp_buyer_orders]'); }
         if (isset($_GET['hps_saved'])) echo $this->notice($this->t('Дані оновлено.','Details updated.'));
         echo '<div class="hps-grid"><section class="hps-card"><h3>' . esc_html($this->meta($uid,'name')) . '</h3>' . $this->logo_html($uid) . '<p>' . esc_html($this->meta($uid,'email')) . '</p><p><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/','',$this->meta($uid,'phone'))) . '">' . esc_html($this->meta($uid,'phone')) . '</a></p><p>' . esc_html($this->meta($uid,'address')) . '</p><a class="hps-btn" href="' . esc_url($this->page_url('shop-application')) . '">' . esc_html($this->t('Редагувати дані','Edit details')) . '</a></section>';
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Мої оголошення','My listings')) . '</h3><div class="hps-count">' . (int)$count . '</div><a class="hps-btn" href="' . esc_url($this->listings_url($uid)) . '">' . esc_html($this->t('Переглянути оголошення','View listings')) . '</a></section>';
@@ -398,7 +431,7 @@ final class HPS_Plugin {
         }
         if (!$freemius_url && !$privat_url) echo '<p class="hps-muted">' . esc_html($this->t('Оплату ще не налаштовано. Перевірте послугу hivepress-shops у UA Project Manager → UA Pay Box.','Payments are not configured yet. Check the hivepress-shops service in UA Project Manager → UA Pay Box.')) . '</p>';
         echo '<p class="hps-muted">' . esc_html($this->t('Платежі Freemius синхронізуються через UA Project Manager / Pay Box. Приват Конверт і готівку адміністратор додає вручну після перевірки.','Freemius payments sync through UA Project Manager / Pay Box. Privat Envelope and cash payments are entered manually by the administrator after verification.')) . '</p></section>';
-        echo '<section class="hps-card"><h3>' . esc_html($this->t('Масове додавання оголошень','Bulk listing management')) . '</h3><p class="hps-muted">' . esc_html($this->t('Старі посилання Voice ADD вимкнено: вони вели в адмінку та не гарантували ізоляцію оголошень за власником. Безпечний імпорт/експорт буде доступний після завершення окремого фронтенд-модуля.','Legacy Voice ADD links are disabled because they opened wp-admin and did not guarantee strict ownership isolation. A secure front-end import/export module will be added separately.')) . '</p></section>';
+        echo '<section class="hps-card"><h3>' . esc_html($this->t('Додавання оголошень','Listing management')) . '</h3><p class="hps-muted">' . esc_html($this->t('Масове завантаження оголошень виконує адміністратор. Щоб додати або оновити багато оголошень, зверніться до адміністрації сайту. Самостійний CSV-імпорт та експорт для крамниць не передбачений.','Bulk listing uploads are handled by the site administrator. Contact the administrator to add or update many listings. Self-service CSV import and export are not available to shops.')) . '</p></section>';
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Історія оплат','Payment history')) . '</h3><div class="hps-overflow"><table class="hps-table"><thead><tr><th>' . esc_html($this->t('Дата','Date')) . '</th><th>' . esc_html($this->t('Сума','Amount')) . '</th><th>' . esc_html($this->t('Метод','Method')) . '</th><th>' . esc_html($this->t('Діє до','Expires')) . '</th></tr></thead><tbody>' . ($rows ?: '<tr><td colspan="4">' . esc_html($this->t('Оплат поки немає.','No payments recorded yet.')) . '</td></tr>') . '</tbody></table></div></section></div>';
         return ob_get_clean();
     }
@@ -420,19 +453,37 @@ final class HPS_Plugin {
         return $out . '</ol><p>' . esc_html($this->t('Замовлення Нової пошти та оголошення доступні у вашому кабінеті продавця.','Nova Poshta orders and listings are available in your seller account.')) . '</p></section></div>';
     }
 
-    public function listing_contacts($content) {
-        if (is_admin() || !is_singular('hp_listing') || !in_the_loop() || !is_main_query()) return $content;
-        $post = get_post();
-        if (!$post) return $content;
-        $uid = (int)$post->post_author;
-        if (!$this->is_shop($uid)) return $content;
+    private function listing_contacts_markup($uid) {
         $name = $this->meta($uid,'name',get_the_author_meta('display_name',$uid));
         $phone = $this->meta($uid,'phone');
         $address = $this->meta($uid,'address');
         $site = $this->meta($uid,'site');
         $map = $address ? '<iframe class="hps-map" loading="lazy" referrerpolicy="no-referrer-when-downgrade" src="https://maps.google.com/maps?q=' . rawurlencode($address) . '&output=embed" title="' . esc_attr($this->t('Мапа магазину','Shop map')) . '"></iframe>' : '';
-        $box = '<section class="hps-card hps-wrap"><h3>' . esc_html($this->t('Контакти магазину','Shop contacts')) . '</h3><div class="hps-grid"><div>' . $this->logo_html($uid) . '<p><strong>' . esc_html($name) . '</strong></p>' . ($site ? '<p><a target="_blank" rel="noopener noreferrer" href="' . esc_url($site) . '">' . esc_html($site) . '</a></p>' : '') . '<p><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/','',$phone)) . '">' . esc_html($phone) . '</a></p><p>' . esc_html($address) . '</p></div><div>' . $map . '</div></div></section>';
-        return $content . $box;
+        return '<section class="hps-card hps-wrap hps-shop-contacts"><h3>' . esc_html($this->t('Контакти магазину','Shop contacts')) . '</h3><div class="hps-grid"><div>' . $this->logo_html($uid) . '<p><strong>' . esc_html($name) . '</strong></p>' . ($site ? '<p><a target="_blank" rel="noopener noreferrer" href="' . esc_url($site) . '">' . esc_html($site) . '</a></p>' : '') . '<p><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/','',$phone)) . '">' . esc_html($phone) . '</a></p><p>' . esc_html($address) . '</p></div><div>' . $map . '</div></div></section>';
+    }
+
+    public function listing_contacts_template($template) {
+        if (is_admin() || !is_singular('hp_listing')) return $template;
+        $post = get_post();
+        if (!$post || !$this->is_shop((int)$post->post_author) || !function_exists('hivepress')) return $template;
+        $markup = $this->listing_contacts_markup((int)$post->post_author);
+        $merged = hivepress()->template->merge_blocks($template, array(
+            'listing_content' => array(
+                'blocks' => array(
+                    'hps_shop_contacts' => array('type'=>'content','content'=>$markup,'_order'=>90),
+                ),
+            ),
+        ));
+        $json = wp_json_encode($merged);
+        $this->contacts_template_rendered = is_string($json) && false !== strpos($json,'hps_shop_contacts');
+        return $merged;
+    }
+
+    public function listing_contacts($content) {
+        if (is_admin() || $this->contacts_template_rendered || !is_singular('hp_listing') || !in_the_loop() || !is_main_query()) return $content;
+        $post = get_post();
+        if (!$post || !$this->is_shop((int)$post->post_author) || false !== strpos($content,'hps-shop-contacts')) return $content;
+        return $content . $this->listing_contacts_markup((int)$post->post_author);
     }
 
     public function schedule() {
@@ -459,7 +510,7 @@ final class HPS_Plugin {
 
     public function admin_menu() {
         add_menu_page('HivePress Shops v' . HPS_VERSION,$this->t('Крамниці','Shops'),'manage_options','hps-shops',array($this,'admin_page'),'dashicons-store',58);
-        add_submenu_page('hps-shops',$this->t('Оплати та налаштування','Payments & settings') . ' v' . HPS_VERSION,$this->t('Оплати та налаштування','Payments & settings'),'manage_options','hps-settings',array($this,'settings_page'));
+        add_submenu_page('hps-shops',$this->t('Оплати та налаштування','Payments & settings') . ' v' . HPS_VERSION,$this->t('Оплати та налаштування','Payments & settings') . ' v' . HPS_VERSION,'manage_options','hps-settings',array($this,'settings_page'));
     }
 
     public function admin_page() {
@@ -506,7 +557,7 @@ final class HPS_Plugin {
         $history = get_user_meta($user->ID,'hps_payments',true);
         if (!is_array($history)) $history = array();
         echo '<h2>HivePress Shops</h2><table class="form-table">';
-        echo '<tr><th>' . esc_html($this->t('Роль крамниці','Shop role')) . '</th><td><label><input type="checkbox" name="hps_assign_shop" value="1" ' . checked($this->is_shop($user->ID),true,false) . '> ' . esc_html($this->t('Призначити роль «Крамниця»','Assign Shop role')) . '</label><p class="description">' . esc_html($this->t('Після збереження користувач отримає доступ до кабінету та імпорту оголошень.','After saving, the user can access the shop account and listing import tools.')) . '</p></td></tr>';
+        echo '<tr><th>' . esc_html($this->t('Роль крамниці','Shop role')) . '</th><td><label><input type="checkbox" name="hps_assign_shop" value="1" ' . checked($this->is_shop($user->ID),true,false) . '> ' . esc_html($this->t('Призначити роль «Крамниця»','Assign Shop role')) . '</label><p class="description">' . esc_html($this->t('Після збереження користувач отримає доступ до кабінету крамниці. Масове завантаження оголошень виконує адміністратор.','After saving, the user can access the shop account. Bulk listing uploads are handled by the site administrator.')) . '</p></td></tr>';
         echo '<tr><th>' . esc_html($this->t('Статус заявки','Application status')) . '</th><td>' . esc_html($this->meta($user->ID,'application_status','—')) . '</td></tr>';
         foreach (array('name'=>'Назва магазину','site'=>'Сайт','phone'=>'Телефон','address'=>'Адреса') as $key=>$label) {
             $type = 'site' === $key ? 'url' : ('phone' === $key ? 'tel' : 'text');
