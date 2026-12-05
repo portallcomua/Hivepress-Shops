@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HivePress Shops
  * Description: Shop directory, seller cabinet and UA Pay Box subscription integration for HivePress.
- * Version: 1.4.1
+ * Version: 1.4.2
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -14,7 +14,7 @@
  */
 if (!defined('ABSPATH')) exit;
 
-define('HPS_VERSION', '1.4.1');
+define('HPS_VERSION', '1.4.2');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
@@ -468,7 +468,7 @@ final class HPS_Plugin {
         if (!$post || !$this->is_shop((int)$post->post_author) || !function_exists('hivepress')) return $template;
         $markup = $this->listing_contacts_markup((int)$post->post_author);
         $merged = hivepress()->template->merge_blocks($template, array(
-            'listing_content' => array(
+            'page_content' => array(
                 'blocks' => array(
                     'hps_shop_contacts' => array('type'=>'content','content'=>$markup,'_order'=>90),
                 ),
