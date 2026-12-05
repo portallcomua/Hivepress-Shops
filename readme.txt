@@ -1,41 +1,31 @@
 === HivePress Shops ===
 Contributors: portallcomua
-Tags: hivepress, shops, seller, directory
+Tags: hivepress, shops, seller, csv, import, directory
 Requires at least: 6.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.4.3
+Stable tag: 1.5.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-HivePress shop directory, seller application and seller account. Freemius and Privat Konvert payment integration is managed centrally by UA Project Manager / UA Pay Box.
+HivePress shop directory, application workflow, seller cabinet and frontend CSV import/export.
 
 == Description ==
 
-The /shop-account/ page is available to registered users. Ordinary users can access their own listing and Nova Poshta seller-order information. Shop-role users additionally access shop profile, subscription and directory features.
-
-The plugin does not store Freemius secrets or separate checkout URLs. Configure the hivepress-shops service in UA Project Manager > UA Pay Box.
-
-Shop users do not have CSV import/export tools. Bulk listing uploads and updates are handled by the site administrator.
+* Ordinary users register without automatically receiving the Shop role.
+* Users apply via `/shop-application/` (`[hps_apply]`) with shop name, website, email, phone, address, logo and short description (max 300 chars).
+* Administrators verify the details in WordPress User Profile, manage expiry date, and assign the `Крамниця` role.
+* Active non-expired shops appear in `/shops/` (`[hps_shops]`), show contact details on their listings, and unlock frontend CSV sample download, export and bulk import inside `/shop-account/`.
+* Both ordinary sellers and shops see their Nova Poshta orders inside `/shop-account/`.
 
 == Changelog ==
 
-= 1.4.3 =
-* Place the shop contacts block in HivePress listing page_content using the supported listing_view_page template hook.
-
-= 1.4.3 =
-* Synchronize the Shop role with HivePress hp_vendor.
-* Hide expired shops from the public directory.
-* Show buyer orders in the general seller and shop accounts.
-* Add the listing contacts block through the HivePress listing view template filter.
-* Remove Voice ADD bulk CSV access for the Shop role; bulk listing operations remain administrator-managed.
-
-= 1.4.0 =
-* Remove redundant Freemius, Privat Envelope, PayPal and LiqPay URL settings.
-* Centralize payment configuration in UA Project Manager / UA Pay Box.
-* Fix Pay Box namespaced function calls and guard missing WordPress users.
-* Move page synchronization from every request to a versioned one-time migration.
-* Add plugin version labels in admin screens.
-* Add a seller-specific listing archive query and apply link for ordinary sellers.
-* Disable unsafe legacy Voice ADD CSV admin links.
-* Improve updater version parsing and transient response handling.
+= 1.5.0 =
+* Implement full built-in frontend CSV template download, listing export and batch CSV import with column mapping and strict per-seller ownership isolation.
+* Add admin version badge (`v1.5.0`) next to plugin menu item and page headings.
+* Notify site administrator by email on new shop applications and list pending applicants in the Shops admin page.
+* Add standalone shop expiry date editing, logo preview, and `hps_profile_present` guard on admin user profile edits.
+* Sync `hp_vendor` posts automatically when approving or updating a shop.
+* Hide expired shops from `/shops/` public directory and listing contact blocks.
+* Create `/my-orders/` (`[ua_hpnp_buyer_orders]`) alongside all shop pages and add an admin page diagnostic & recreate button.
+* Hook `hivepress/v1/templates/listing_view_page` cleanly with `the_content` fallback for shop contact blocks.

@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: HivePress Shops
- * Description: Shop directory, seller cabinet and UA Pay Box subscription integration for HivePress.
- * Version: 1.4.3
+ * Description: Shop directory, application workflow, seller cabinet, UA Pay Box subscriptions and frontend CSV import/export for HivePress.
+ * Version: 1.5.0
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -12,9 +12,11 @@
  * Requires PHP: 7.4
  * License: GPL-2.0-or-later
  */
-if (!defined('ABSPATH')) exit;
+if (!defined('ABSPATH')) {
+    exit;
+}
 
-define('HPS_VERSION', '1.4.3');
+define('HPS_VERSION', '1.5.0');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
@@ -23,106 +25,168 @@ define('HPS_SERVICE', 'hivepress-shops');
 final class HPS_Plugin {
     private static $instance = null;
     private $lang = 'uk';
-    private $contacts_template_rendered = false;
+    private $assets_enqueued = false;
+    private $contacts_rendered = false;
 
     public static function instance() {
-        if (null === self::$instance) self::$instance = new self();
+        if (null === self::$instance) {
+            self::$instance = new self();
+        }
         return self::$instance;
+    }
+
+    public static function on_activate() {
+        self::instance()->activate();
+    }
+
+    public static function on_deactivate() {
+        self::instance()->deactivate();
     }
 
     private function __construct() {
         $locale = function_exists('determine_locale') ? determine_locale() : get_locale();
-        $this->lang = (0 === strpos(strtolower((string)$locale), 'uk')) ? 'uk' : 'en';
+        $this->lang = (0 === strpos(strtolower((string) $locale), 'uk')) ? 'uk' : 'en';
+
         add_action('init', array($this, 'register_role'));
-        add_action('init', array($this, 'sync_shop_vendor_roles'), 99);
-        add_action('add_user_role', array($this, 'sync_vendor_role'), 10, 2);
-        add_action('remove_user_role', array($this, 'sync_vendor_role'), 10, 2);
-        add_action('set_user_role', array($this, 'sync_vendor_role'), 10, 3);
         add_action('init', array($this, 'register_shortcodes'));
+        add_action('init', array($this, 'register_np_fallbacks'), 99);
         add_action('init', array($this, 'maybe_upgrade'), 25);
         add_action('init', array($this, 'handle_frontend'));
+
+        add_action('wp_enqueue_scripts', array($this, 'enqueue_front_assets'));
         add_action('admin_menu', array($this, 'admin_menu'));
+        add_filter('plugin_action_links_' . HPS_BASENAME, array($this, 'plugin_links'));
         add_action('pre_get_posts', array($this, 'filter_shop_listings'));
+        add_filter('hivepress/v1/templates/listings_view_page', array($this, 'inject_shop_archive_banner'), 20);
+
         add_action('show_user_profile', array($this, 'user_profile_fields'));
         add_action('edit_user_profile', array($this, 'user_profile_fields'));
         add_action('personal_options_update', array($this, 'save_user_profile_fields'));
         add_action('edit_user_profile_update', array($this, 'save_user_profile_fields'));
         add_action('admin_post_hps_save_shop', array($this, 'save_shop_admin'));
         add_action('admin_post_hps_manual_payment', array($this, 'manual_payment'));
+        add_action('admin_post_hps_sync_pages', array($this, 'sync_pages_admin'));
+
+        add_action('wp_ajax_hps_csv_export', array($this, 'ajax_csv_export'));
+        add_action('wp_ajax_hps_csv_export_batch', array($this, 'ajax_csv_export_batch'));
+        add_action('wp_ajax_hps_csv_import_batch', array($this, 'ajax_csv_import_batch'));
+
         add_action('hps_expiry_check', array($this, 'expiry_check'));
         add_action('wp', array($this, 'schedule'));
-        add_filter('hivepress/v1/templates/listing_view_page', array($this, 'listing_contacts_template'), 100);
+
+        add_filter('hivepress/v1/templates/listing_view_page', array($this, 'inject_listing_contacts'), 90);
         add_filter('the_content', array($this, 'listing_contacts'), 30);
+
         add_action('admin_init', array($this, 'updater'));
         add_action('upgrader_process_complete', array($this, 'clear_update_cache'), 10, 2);
         add_action('plugins_loaded', array($this, 'paybox_service'), 30);
     }
 
-    private function t($uk, $en) { return 'uk' === $this->lang ? $uk : $en; }
+    private function t($uk, $en) {
+        return 'uk' === $this->lang ? $uk : $en;
+    }
+
     private function is_shop($uid = 0) {
         $u = get_userdata($uid ? $uid : get_current_user_id());
-        return $u && in_array('shop', (array)$u->roles, true);
+        return $u instanceof WP_User && in_array('shop', (array) $u->roles, true);
     }
-    private function can_manage() { return current_user_can('manage_options'); }
 
-    public function sync_vendor_role($user_id, $role = '', $old_roles = array()) {
-        $user = get_userdata((int)$user_id);
-        if (!$user || !get_role('hp_vendor')) return;
-        $has_shop = in_array('shop', (array)$user->roles, true);
-        $has_vendor = in_array('hp_vendor', (array)$user->roles, true);
-        if ($has_shop && !$has_vendor) {
-            $user->add_role('hp_vendor');
-        } elseif (!$has_shop && $has_vendor) {
-            $user->remove_role('hp_vendor');
+    private function is_shop_active($uid) {
+        if (!$this->is_shop($uid)) {
+            return false;
         }
+        $end = (string) $this->meta($uid, 'expires');
+        if ('' === $end) {
+            return true;
+        }
+        $today = current_time('Y-m-d');
+        return $end >= $today;
     }
 
-    public function sync_shop_vendor_roles() {
-        if (!get_role('hp_vendor')) return;
-        $users = get_users(array('role' => 'shop', 'fields' => 'ID', 'number' => -1));
-        foreach ($users as $user_id) $this->sync_vendor_role($user_id);
+    private function can_manage() {
+        return current_user_can('manage_options');
     }
 
-    private function shop_is_expired($uid) {
-        $end = trim((string)$this->meta($uid, 'expires'));
-        return (bool)($end && preg_match('/^\d{4}-\d{2}-\d{2}$/', $end) && $end < current_time('Y-m-d'));
-    }
     private function meta($uid, $key, $default = '') {
-        $value = get_user_meta((int)$uid, 'hps_' . $key, true);
-        return '' === $value || null === $value ? $default : $value;
+        $value = get_user_meta((int) $uid, 'hps_' . $key, true);
+        return ('' === $value || null === $value) ? $default : $value;
     }
-    private function setting($key, $default = '') {
-        $s = get_option('hps_settings', array());
-        return isset($s[$key]) ? $s[$key] : $default;
-    }
+
     private function notice($message, $type = 'success') {
-        return '<div class="hps-notice hps-' . esc_attr($type) . '">' . esc_html($message) . '</div>';
+        $allowed = array('success', 'error', 'warn', 'info');
+        $cls = in_array($type, $allowed, true) ? $type : 'success';
+        return '<div class="hps-notice hps-' . esc_attr($cls) . '">' . esc_html($message) . '</div>';
     }
-    private function styles() {
-        return '<style>
-        .hps-wrap{max-width:1120px;margin:22px auto;color:inherit}.hps-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:15px}
-        .hps-card{background:#fff;color:#202124;border:1px solid #dcdcde;border-radius:10px;padding:18px;margin:14px 0;box-sizing:border-box}
-        .hps-wrap label{display:block;font-weight:600;margin:10px 0 5px}.hps-wrap input,.hps-wrap textarea,.hps-wrap select{width:100%;max-width:100%;padding:10px;border:1px solid #a7aaad;border-radius:5px;box-sizing:border-box}
-        .hps-btn{display:inline-block;background:#2271b1;color:#fff!important;text-decoration:none!important;border:0;border-radius:5px;padding:10px 15px;margin:5px 5px 5px 0;cursor:pointer}
-        .hps-muted{font-size:13px;color:#646970}.hps-notice{padding:12px;margin:12px 0;border-radius:5px}.hps-success{background:#edfaef}.hps-error{background:#fcf0f1}
-        .hps-table{width:100%;border-collapse:collapse}.hps-table th,.hps-table td{padding:10px;border-bottom:1px solid #ddd;text-align:left;vertical-align:middle}
-        .hps-logo{width:66px;height:66px;object-fit:contain;display:inline-block}.hps-view[hidden]{display:none!important}.hps-map{width:100%;height:230px;border:0;border-radius:8px}
-        .hps-actions{display:flex;flex-wrap:wrap;gap:6px}.hps-count{font-size:28px;font-weight:700}
-        @media(max-width:650px){.hps-table{font-size:12px}.hps-table th,.hps-table td{padding:6px}.hps-logo{width:44px;height:44px}.hps-overflow{overflow-x:auto}}
-        </style>';
+
+    private function enqueue_front_assets_now() {
+        if ($this->assets_enqueued) {
+            return;
+        }
+        $this->assets_enqueued = true;
+        wp_enqueue_style('hps-front', plugins_url('assets/shops.css', __FILE__), array(), HPS_VERSION);
+        wp_enqueue_script('hps-csv', plugins_url('assets/csv-import.js', __FILE__), array(), HPS_VERSION, true);
+        wp_localize_script('hps-csv', 'HPS_CSV', array(
+            'ajax'    => admin_url('admin-ajax.php'),
+            'nonce'   => wp_create_nonce('hps_csv_nonce'),
+            'targets' => $this->csv_target_defs(),
+            'texts'   => array(
+                'skipCol'     => $this->t('— Пропустити колонку —', '— Skip column —'),
+                'matched'     => $this->t('Прив’язано', 'Matched'),
+                'skipped'     => $this->t('Пропущено', 'Skipped'),
+                'noRows'      => $this->t('Файл CSV порожній або не містить рядків даних.', 'CSV file is empty or contains no data rows.'),
+                'chooseFile'  => $this->t('Спочатку оберіть файл CSV.', 'Choose a CSV file first.'),
+                'needTitle'   => $this->t('Оберіть відповідність для колонки «Заголовок» (або ID / Артикул для оновлення).', 'Map the "Title" column (or ID / SKU for update mode).'),
+                'rowsLbl'     => $this->t('рядків', 'rows'),
+                'mappedLbl'   => $this->t('прив’язано', 'mapped'),
+                'createdLbl'  => $this->t('створено', 'created'),
+                'updatedLbl'  => $this->t('оновлено', 'updated'),
+                'skippedLbl'  => $this->t('пропущено', 'skipped'),
+                'failedLbl'   => $this->t('помилок', 'errors'),
+                'done'        => $this->t('Імпорт завершено', 'Import completed'),
+                'stopped'     => $this->t('Зупинено користувачем', 'Stopped by user'),
+                'warningsLbl' => $this->t('Попередження', 'Warnings'),
+                'errorsLbl'   => $this->t('Помилки', 'Errors'),
+                'serverErr'   => $this->t('Помилка відповіді сервера. Спробуйте ще раз.', 'Server response error. Please try again.'),
+                'exporting'   => $this->t('Підготовка експорту...', 'Preparing export...'),
+                'exportDone'  => $this->t('Файл експорту готовий:', 'Export ready:'),
+            ),
+        ));
+    }
+
+    public function enqueue_front_assets() {
+        if (is_singular('hp_listing') || is_post_type_archive('hp_listing') || !empty($_GET['hps_shop'])) {
+            $this->enqueue_front_assets_now();
+            return;
+        }
+        global $post;
+        if ($post instanceof WP_Post) {
+            foreach (array('hps_apply', 'hps_account', 'hps_shops', 'hps_instructions') as $sc) {
+                if (has_shortcode((string) $post->post_content, $sc)) {
+                    $this->enqueue_front_assets_now();
+                    return;
+                }
+            }
+        }
     }
 
     public function register_role() {
+        $caps = array(
+            'read'                 => true,
+            'upload_files'         => true,
+            'edit_posts'           => true,
+            'edit_published_posts' => true,
+            'publish_posts'        => true,
+            'delete_posts'         => true,
+        );
         $role = get_role('shop');
-        if (!$role) $role = add_role('shop', $this->t('Крамниця', 'Shop'), array('read'=>true,'upload_files'=>true));
-        if ($role) {
-            $role->add_cap('read');
-            $role->add_cap('upload_files');
+        if (!$role) {
+            $role = add_role('shop', $this->t('Крамниця', 'Shop'), $caps);
         }
-        // Shop owners must never receive Voice ADD bulk import/export access.
-        $roles = (array)get_option('vahp_allowed_roles', array('administrator','vahp_manager'));
-        $roles = array_values(array_diff($roles, array('shop')));
-        update_option('vahp_allowed_roles', $roles);
+        if ($role instanceof WP_Role) {
+            foreach ($caps as $cap => $grant) {
+                $role->add_cap($cap);
+            }
+        }
     }
 
     public function register_shortcodes() {
@@ -132,58 +196,105 @@ final class HPS_Plugin {
         add_shortcode('hps_instructions', array($this, 'instructions'));
     }
 
+    public function register_np_fallbacks() {
+        if (!shortcode_exists('ua_hpnp_buyer_orders')) {
+            add_shortcode('ua_hpnp_buyer_orders', array($this, 'render_np_missing_notice'));
+        }
+    }
+
+    public function render_np_missing_notice() {
+        return '<div class="hps-wrap"><section class="hps-card"><p>' . esc_html($this->t(
+            'Список замовлень зʼявиться тут після активації плагіна UA HP Nova Poshta.',
+            'Your order list will appear here once the UA HP Nova Poshta plugin is active.'
+        )) . '</p></section></div>';
+    }
+
+    private function page_definitions() {
+        return array(
+            'shop-application'  => array('[hps_apply]', 'Заявка на створення крамниці', 'Apply for a shop'),
+            'shop-account'      => array('[hps_account]', 'Кабінет крамниці', 'Shop account'),
+            'shops'             => array('[hps_shops]', 'Крамниці', 'Shops'),
+            'shop-instructions' => array('[hps_instructions]', 'Інструкція для крамниць', 'Shop instructions'),
+            'my-orders'         => array('[ua_hpnp_buyer_orders]', 'Мої замовлення', 'My orders'),
+        );
+    }
+
     public function activate() {
         $this->register_role();
-        $pages = array(
-            'shop-application' => array('[hps_apply]', $this->t('Заявка на створення крамниці','Apply for a shop')),
-            'shop-account' => array('[hps_account]', $this->t('Кабінет крамниці','Shop account')),
-            'shops' => array('[hps_shops]', $this->t('Крамниці','Shops')),
-            'shop-instructions' => array('[hps_instructions]', $this->t('Інструкція для крамниць','Shop instructions')),
-        );
-        foreach ($pages as $slug => $page) {
-            $existing = get_page_by_path($slug, OBJECT, 'page');
-            if (!$existing) {
-                wp_insert_post(array('post_type'=>'page','post_status'=>'publish','post_name'=>$slug,'post_title'=>$page[1],'post_content'=>$page[0]));
-            } elseif (false === strpos($existing->post_content, $page[0])) {
-                wp_update_post(array('ID'=>$existing->ID,'post_content'=>trim($existing->post_content . "\n\n" . $page[0])));
-            }
+        $this->sync_pages();
+        if (!wp_next_scheduled('hps_expiry_check')) {
+            wp_schedule_event(time() + 3600, 'daily', 'hps_expiry_check');
         }
-        if (!wp_next_scheduled('hps_expiry_check')) wp_schedule_event(time()+3600, 'daily', 'hps_expiry_check');
         update_option('hps_db_version', HPS_VERSION, false);
         flush_rewrite_rules();
     }
 
     public function maybe_upgrade() {
         if (get_option('hps_db_version') !== HPS_VERSION) {
+            $this->register_role();
             $this->sync_pages();
             update_option('hps_db_version', HPS_VERSION, false);
         }
     }
 
     public function sync_pages() {
-        $pages = array(
-            'shop-application' => array('[hps_apply]', 'Заявка на створення крамниці', 'Apply for a shop'),
-            'shop-account' => array('[hps_account]', 'Кабінет крамниці', 'Shop account'),
-            'shops' => array('[hps_shops]', 'Крамниці', 'Shops'),
-            'shop-instructions' => array('[hps_instructions]', 'Інструкція для крамниць', 'Shop instructions'),
-        );
+        $pages = $this->page_definitions();
+        $saved_ids = get_option('hps_page_ids', array());
+        if (!is_array($saved_ids)) {
+            $saved_ids = array();
+        }
         foreach ($pages as $slug => $data) {
-            $page = get_page_by_path($slug, OBJECT, 'page');
+            $page = null;
+            if (!empty($saved_ids[$slug])) {
+                $cand = get_post(absint($saved_ids[$slug]));
+                if ($cand && 'page' === $cand->post_type && 'trash' !== $cand->post_status) {
+                    $page = $cand;
+                }
+            }
             if (!$page) {
-                $id = wp_insert_post(array('post_type'=>'page','post_status'=>'publish','post_name'=>$slug,'post_title'=>$this->t($data[1],$data[2]),'post_content'=>$data[0]));
-                if ($id && !is_wp_error($id)) update_post_meta($id,'_hps_managed_page',$slug);
+                $by_path = get_page_by_path($slug, OBJECT, 'page');
+                if ($by_path && 'trash' !== $by_path->post_status) {
+                    $page = $by_path;
+                }
+            }
+            if (!$page) {
+                $id = wp_insert_post(array(
+                    'post_type'    => 'page',
+                    'post_status'  => 'publish',
+                    'post_name'    => $slug,
+                    'post_title'   => $this->t($data[1], $data[2]),
+                    'post_content' => $data[0],
+                ));
+                if ($id && !is_wp_error($id)) {
+                    update_post_meta($id, '_hps_managed_page', $slug);
+                    $saved_ids[$slug] = (int) $id;
+                }
                 continue;
             }
-            if (false === strpos($page->post_content,$data[0])) {
-                wp_update_post(array('ID'=>$page->ID,'post_content'=>trim($page->post_content . "\n\n" . $data[0])));
+            $saved_ids[$slug] = (int) $page->ID;
+            if ('publish' !== $page->post_status) {
+                wp_update_post(array('ID' => $page->ID, 'post_status' => 'publish'));
             }
-            $managed = get_post_meta($page->ID,'_hps_managed_page',true);
-            if ($managed === $slug || in_array($page->post_title,array($data[1],$data[2]),true)) {
-                update_post_meta($page->ID,'_hps_managed_page',$slug);
-                $title = $this->t($data[1],$data[2]);
-                if ($page->post_title !== $title) wp_update_post(array('ID'=>$page->ID,'post_title'=>$title));
+            if (false === strpos((string) $page->post_content, $data[0])) {
+                wp_update_post(array(
+                    'ID'           => $page->ID,
+                    'post_content' => trim($page->post_content . "\n\n" . $data[0]),
+                ));
             }
+            update_post_meta($page->ID, '_hps_managed_page', $slug);
         }
+        update_option('hps_page_ids', $saved_ids, false);
+    }
+
+    public function sync_pages_admin() {
+        if (!$this->can_manage()) {
+            wp_die('Forbidden');
+        }
+        check_admin_referer('hps_sync_pages');
+        $this->sync_pages();
+        flush_rewrite_rules();
+        wp_safe_redirect(add_query_arg('hps_pages_synced', '1', admin_url('admin.php?page=hps-settings')));
+        exit;
     }
 
     public function deactivate() {
@@ -193,141 +304,403 @@ final class HPS_Plugin {
 
     public function paybox_service() {
         $register = '\\UAPM\\PayBox\\upb_register_service';
-        if (function_exists($register)) call_user_func($register, HPS_SERVICE, 'HivePress Shops', array('service_type'=>'license','enabled'=>1,'days'=>30));
+        if (function_exists($register)) {
+            call_user_func($register, HPS_SERVICE, 'HivePress Shops', array(
+                'service_type' => 'license',
+                'enabled'      => 1,
+                'days'         => 30,
+            ));
+        }
     }
 
     private function page_url($slug) {
-        $page = get_page_by_path($slug);
-        return $page ? get_permalink($page) : home_url('/' . $slug . '/');
+        $saved = get_option('hps_page_ids', array());
+        if (is_array($saved) && !empty($saved[$slug])) {
+            $p = get_post(absint($saved[$slug]));
+            if ($p && 'publish' === $p->post_status) {
+                return get_permalink($p);
+            }
+        }
+        $page = get_page_by_path($slug, OBJECT, 'page');
+        return ($page && 'publish' === $page->post_status) ? get_permalink($page) : home_url('/' . $slug . '/');
     }
 
     private function logo_html($uid, $class = 'hps-logo') {
         $id = absint($this->meta($uid, 'logo_id'));
         $url = $id ? wp_get_attachment_image_url($id, 'medium') : '';
-        return $url ? '<img class="' . esc_attr($class) . '" src="' . esc_url($url) . '" alt="' . esc_attr($this->meta($uid,'name')) . '">' : '';
+        return $url ? '<img class="' . esc_attr($class) . '" src="' . esc_url($url) . '" alt="' . esc_attr($this->meta($uid, 'name')) . '">' : '';
     }
 
     private function listings_url($uid) {
         $base = get_post_type_archive_link('hp_listing');
-        if (!$base) $base = home_url('/');
+        if (!$base) {
+            $hp_page_id = absint(get_option('hp_page_listings', 0));
+            $base = $hp_page_id ? get_permalink($hp_page_id) : home_url('/');
+        }
         return add_query_arg('hps_shop', absint($uid), $base);
     }
 
     public function filter_shop_listings($query) {
-        if (is_admin() || !$query->is_main_query()) return;
+        if (is_admin() || !$query->is_main_query()) {
+            return;
+        }
         $uid = isset($_GET['hps_shop']) ? absint($_GET['hps_shop']) : 0;
-        if ($uid && $query->is_post_type_archive('hp_listing')) {
+        if ($uid > 0 && ($query->is_post_type_archive('hp_listing') || 'hp_listing' === $query->get('post_type'))) {
             $query->set('author', $uid);
             $query->set('post_type', 'hp_listing');
         }
     }
 
+    public function inject_shop_archive_banner($template) {
+        $uid = isset($_GET['hps_shop']) ? absint($_GET['hps_shop']) : 0;
+        if (!$uid || !function_exists('hivepress')) {
+            return $template;
+        }
+        $user = get_userdata($uid);
+        if (!$user) {
+            return $template;
+        }
+        $name = $this->meta($uid, 'name', $user->display_name);
+        $site = $this->meta($uid, 'site');
+        $phone = $this->meta($uid, 'phone');
+        $address = $this->meta($uid, 'address');
+        $desc = $this->meta($uid, 'description');
+        $html = '<div class="hps-wrap"><section class="hps-card" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">'
+            . $this->logo_html($uid)
+            . '<div style="flex:1;min-width:220px"><h2 style="margin:0 0 6px">' . esc_html($name) . '</h2>'
+            . ($desc ? '<p style="margin:0 0 6px">' . esc_html($desc) . '</p>' : '')
+            . '<p class="hps-muted" style="margin:0">'
+            . ($address ? esc_html($address) . ' · ' : '')
+            . ($phone ? '<a href="tel:' . esc_attr(preg_replace('/[^0-9+]/', '', $phone)) . '">' . esc_html($phone) . '</a>' : '')
+            . ($site ? ' · <a target="_blank" rel="noopener noreferrer" href="' . esc_url($site) . '">' . esc_html($site) . '</a>' : '')
+            . '</p></div>'
+            . '<div><a class="hps-btn hps-btn--secondary" href="' . esc_url($this->page_url('shops')) . '">' . esc_html($this->t('Усі крамниці', 'All shops')) . '</a></div>'
+            . '</section></div>';
+
+        return hivepress()->template->merge_blocks($template, array(
+            'page_content' => array(
+                'blocks' => array(
+                    'hps_shop_banner' => array(
+                        'type'    => 'content',
+                        'content' => $html,
+                        '_order'  => 5,
+                    ),
+                ),
+            ),
+        ));
+    }
+
     private function listings_count($uid) {
         $counts = count_many_users_posts(array(absint($uid)), 'hp_listing', true);
-        return isset($counts[$uid]) ? (int)$counts[$uid] : 0;
+        return isset($counts[$uid]) ? (int) $counts[$uid] : 0;
+    }
+
+    private function sync_vendor_post($uid) {
+        if (!post_type_exists('hp_vendor')) {
+            return 0;
+        }
+        $uid = absint($uid);
+        $u = get_userdata($uid);
+        if (!$u) {
+            return 0;
+        }
+        $title = $this->meta($uid, 'name', $u->display_name);
+        $desc = $this->meta($uid, 'description');
+        $existing = get_posts(array(
+            'post_type'        => 'hp_vendor',
+            'post_status'      => array('publish', 'draft', 'pending'),
+            'author'           => $uid,
+            'posts_per_page'   => 1,
+            'fields'           => 'ids',
+            'suppress_filters' => true,
+            'no_found_rows'    => true,
+        ));
+        if (!empty($existing)) {
+            $vid = (int) $existing[0];
+            wp_update_post(array(
+                'ID'           => $vid,
+                'post_title'   => $title,
+                'post_content' => $desc,
+                'post_status'  => 'publish',
+            ));
+        } else {
+            $vid = wp_insert_post(array(
+                'post_type'    => 'hp_vendor',
+                'post_title'   => $title,
+                'post_content' => $desc,
+                'post_status'  => 'publish',
+                'post_author'  => $uid,
+            ));
+            if (is_wp_error($vid)) {
+                return 0;
+            }
+        }
+        $logo_id = absint($this->meta($uid, 'logo_id'));
+        if ($logo_id && $vid) {
+            set_post_thumbnail($vid, $logo_id);
+        }
+        return (int) $vid;
+    }
+
+    private function find_vendor_post_id($uid) {
+        static $vcache = array();
+        $uid = absint($uid);
+        if (!$uid || !post_type_exists('hp_vendor')) {
+            return 0;
+        }
+        if (isset($vcache[$uid])) {
+            return $vcache[$uid];
+        }
+        $ids = get_posts(array(
+            'post_type'        => 'hp_vendor',
+            'post_status'      => array('publish', 'draft', 'pending'),
+            'author'           => $uid,
+            'posts_per_page'   => 1,
+            'fields'           => 'ids',
+            'suppress_filters' => true,
+            'no_found_rows'    => true,
+        ));
+        $vcache[$uid] = !empty($ids) ? (int) $ids[0] : 0;
+        return $vcache[$uid];
     }
 
     public function application_form() {
-        if (!is_user_logged_in()) return $this->styles() . '<div class="hps-wrap">' . esc_html($this->t('Увійдіть, щоб подати заявку або відредагувати дані крамниці.','Log in to apply or edit your shop details.')) . '</div>';
+        $this->enqueue_front_assets_now();
+        if (!is_user_logged_in()) {
+            $reg_url = wp_registration_url();
+            $out = '<div class="hps-wrap"><section class="hps-card"><h2>' . esc_html($this->t('Заявка на створення крамниці', 'Apply for a shop')) . '</h2>';
+            $out .= '<p>' . esc_html($this->t('Увійдіть або зареєструйтесь як звичайний користувач, щоб подати заявку на роль «Крамниця» або оновити контакти магазину.', 'Log in or register as a regular user to apply for the Shop role or edit your shop details.')) . '</p>';
+            $out .= wp_login_form(array('echo' => false));
+            if (get_option('users_can_register')) {
+                $out .= '<p><a class="hps-btn hps-btn--secondary" href="' . esc_url($reg_url) . '">' . esc_html($this->t('Зареєструватися', 'Register')) . '</a></p>';
+            }
+            return $out . '</section></div>';
+        }
+
         $uid = get_current_user_id();
-        $message = '';
-        if (isset($_GET['hps_saved'])) $message = $this->notice($this->t('Дані крамниці збережено.','Shop details saved.'));
-        if (isset($_GET['hps_error'])) $message = $this->notice(sanitize_text_field(wp_unslash($_GET['hps_error'])), 'error');
         $u = wp_get_current_user();
+        $is_shop = $this->is_shop($uid);
+        $status = (string) $this->meta($uid, 'application_status');
+        $message = '';
+
+        if (isset($_GET['hps_saved'])) {
+            $message .= $this->notice(
+                $is_shop
+                    ? $this->t('Дані крамниці оновлено.', 'Shop details updated.')
+                    : $this->t('Заявку надіслано! Адміністратор перевірить дані та призначить роль «Крамниця».', 'Application saved! The administrator will review your details and assign the Shop role.')
+            );
+        }
+        if (isset($_GET['hps_error'])) {
+            $message .= $this->notice(sanitize_text_field(wp_unslash($_GET['hps_error'])), 'error');
+        }
+        if ($is_shop) {
+            if ($this->is_shop_active($uid)) {
+                $message .= $this->notice($this->t('Крамниця активна. Тут ви можете самостійно оновлювати назву, контакти, опис та логотип.', 'Your shop is active. You can update your name, contacts, description and logo below.'), 'info');
+            } else {
+                $message .= $this->notice($this->t('Термін дії вашої крамниці завершився. Оновіть дані тут або продовжіть доступ у кабінеті крамниці.', 'Your shop subscription has expired. You can update details below or renew in your shop account.'), 'warn');
+            }
+        } elseif ('pending' === $status) {
+            $message .= $this->notice($this->t('Статус заявки: очікує перевірки адміністратором.', 'Application status: pending administrator review.'), 'info');
+        }
+
+        $logo = $this->logo_html($uid);
+        $logo_id = absint($this->meta($uid, 'logo_id'));
+
         ob_start();
-        echo $this->styles() . '<div class="hps-wrap">' . $message . '<form class="hps-card" method="post" enctype="multipart/form-data">';
+        echo '<div class="hps-wrap">' . $message . '<form class="hps-card" method="post" enctype="multipart/form-data">';
         wp_nonce_field('hps_save_front', 'hps_nonce');
         echo '<input type="hidden" name="hps_action" value="save_front">';
-        echo '<h2>' . esc_html($this->t('Дані магазину','Shop details')) . '</h2>';
+        echo '<h2>' . esc_html($is_shop ? $this->t('Керування даними крамниці', 'Manage shop details') : $this->t('Заявка на відкриття крамниці', 'Shop application')) . '</h2>';
+        echo '<p class="hps-muted">' . esc_html($this->t('Заповніть або оновіть інформацію про вашу крамницю. Усі поля контактів бачитимуть покупці в каталозі та на сторінках оголошень.', 'Fill in or update your shop details. Buyers will see these contacts in the shop directory and on your listings.')) . '</p>';
+
         $fields = array(
-            'name'=>array($this->t('Назва магазину','Shop name'),$this->meta($uid,'name'), 'text','required maxlength="100"'),
-            'site'=>array($this->t('Сайт магазину','Shop website'),$this->meta($uid,'site'),'url','placeholder="https://"'),
-            'email'=>array('Email',$this->meta($uid,'email',$u->user_email),'email','required'),
-            'phone'=>array($this->t('Телефон','Phone'),$this->meta($uid,'phone'),'tel','required inputmode="tel" maxlength="25" placeholder="+380 (__) ___-__-__"'),
-            'address'=>array($this->t('Адреса','Address'),$this->meta($uid,'address'),'text',''),
+            'name'    => array($this->t('Назва магазину *', 'Shop name *'), $this->meta($uid, 'name'), 'text', 'required maxlength="100"'),
+            'site'    => array($this->t('Сайт', 'Website'), $this->meta($uid, 'site'), 'url', 'placeholder="https://"'),
+            'email'   => array($this->t('Контактний email *', 'Contact email *'), $this->meta($uid, 'email', $u->user_email), 'email', 'required'),
+            'phone'   => array($this->t('Телефон *', 'Phone *'), $this->meta($uid, 'phone'), 'tel', 'required inputmode="tel" maxlength="25" placeholder="+380 (__) ___-__-__"'),
+            'address' => array($this->t('Адреса', 'Address'), $this->meta($uid, 'address'), 'text', 'maxlength="200"'),
         );
-        foreach ($fields as $key=>$field) {
-            echo '<label>' . esc_html($field[0]) . '</label><input type="' . esc_attr($field[2]) . '" name="shop_' . esc_attr($key) . '" value="' . esc_attr($field[1]) . '" ' . $field[3] . '>';
+        foreach ($fields as $key => $field) {
+            echo '<label>' . esc_html($field[0]) . '</label>';
+            echo '<input type="' . esc_attr($field[2]) . '" name="shop_' . esc_attr($key) . '" value="' . esc_attr($field[1]) . '" ' . $field[3] . '>';
         }
-        echo '<label>' . esc_html($this->t('Логотип магазину','Shop logo')) . '</label><input type="file" name="shop_logo" accept="image/png,image/jpeg,image/webp">';
-        echo '<p class="hps-muted">' . esc_html(sprintf($this->t('Назва файлу має відповідати логіну користувача: %s.png','Filename should match the user login: %s.png'), $u->user_login)) . '</p>';
-        echo $this->logo_html($uid);
-        echo '<label>' . esc_html($this->t('Короткий опис (до 300 символів)','Short description (up to 300 characters)')) . '</label><textarea name="shop_description" maxlength="300" rows="4">' . esc_textarea($this->meta($uid,'description')) . '</textarea>';
-        echo '<p class="hps-muted"><span id="hps-chars">0</span>/300</p><button class="hps-btn" type="submit">' . esc_html($this->t('Зберегти дані','Save details')) . '</button></form>';
+
+        echo '<label>' . esc_html($this->t('Логотип магазину', 'Shop logo')) . '</label>';
+        echo '<input type="file" name="shop_logo" accept="image/png,image/jpeg,image/webp">';
+        echo '<p class="hps-muted">' . esc_html($this->t('Підтримуються файли PNG, JPG або WEBP (до 5 МБ).', 'PNG, JPG or WEBP files up to 5 MB are supported.')) . '</p>';
+        if ($logo) {
+            echo '<div style="margin:8px 0">' . $logo . '</div>';
+            if ($logo_id) {
+                echo '<label class="hps-check-label"><input type="checkbox" name="hps_remove_logo" value="1"> ' . esc_html($this->t('Видалити поточний логотип', 'Remove current logo')) . '</label>';
+            }
+        }
+
+        echo '<label>' . esc_html($this->t('Короткий опис (до 300 символів)', 'Short description (up to 300 characters)')) . '</label>';
+        echo '<textarea name="shop_description" maxlength="300" rows="4">' . esc_textarea($this->meta($uid, 'description')) . '</textarea>';
+        echo '<p class="hps-muted"><span id="hps-chars">0</span>/300</p>';
+        echo '<div class="hps-actions">';
+        echo '<button class="hps-btn" type="submit">' . esc_html($is_shop ? $this->t('Зберегти зміни', 'Save changes') : $this->t('Подати заявку', 'Submit application')) . '</button>';
+        echo '<a class="hps-btn hps-btn--secondary" href="' . esc_url($this->page_url('shop-account')) . '">' . esc_html($this->t('Перейти в кабінет', 'Go to cabinet')) . '</a>';
+        echo '</div></form>';
         echo '<script>(function(){var t=document.querySelector("[name=shop_description]"),o=document.getElementById("hps-chars");if(t&&o){var f=function(){o.textContent=t.value.length};t.addEventListener("input",f);f();}var p=document.querySelector("[name=shop_phone]");if(p){p.addEventListener("input",function(){var d=this.value.replace(/\\D/g,"");if(d.indexOf("380")===0){d=d.substring(3,12);var a=d.substring(0,2),b=d.substring(2,5),c=d.substring(5,7),e=d.substring(7,9);this.value="+380"+(a?" ("+a:"")+(a.length===2?") ":"")+(b?b:"")+(c?"-"+c:"")+(e?"-"+e:"");}else{d=d.substring(0,15);this.value=d?"+"+d.replace(/(\\d{3})(?=\\d)/g,"$1 "):"";}});}})();</script></div>';
         return ob_get_clean();
     }
 
     public function handle_frontend() {
-        if (empty($_POST['hps_action']) || 'save_front' !== sanitize_key(wp_unslash($_POST['hps_action'])) || !is_user_logged_in()) return;
-        if (!isset($_POST['hps_nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['hps_nonce'])), 'hps_save_front')) return;
-        $uid = get_current_user_id();
-        $values = array(
-            'name'=>sanitize_text_field(wp_unslash($_POST['shop_name'] ?? '')),
-            'site'=>esc_url_raw(wp_unslash($_POST['shop_site'] ?? '')),
-            'email'=>sanitize_email(wp_unslash($_POST['shop_email'] ?? '')),
-            'phone'=>sanitize_text_field(wp_unslash($_POST['shop_phone'] ?? '')),
-            'address'=>sanitize_text_field(wp_unslash($_POST['shop_address'] ?? '')),
-            'description'=>sanitize_textarea_field(wp_unslash($_POST['shop_description'] ?? '')),
-        );
-        if ('' === $values['name'] || !is_email($values['email']) || '' === $values['phone']) {
-            wp_safe_redirect(add_query_arg('hps_error', rawurlencode($this->t('Перевірте назву, email і телефон.','Check the shop name, email and phone.')), wp_get_referer() ?: $this->page_url('shop-application'))); exit;
+        if (empty($_POST['hps_action']) || 'save_front' !== sanitize_key(wp_unslash($_POST['hps_action'])) || !is_user_logged_in()) {
+            return;
         }
-        $values['description'] = function_exists('mb_substr') ? mb_substr($values['description'],0,300) : substr($values['description'],0,300);
-        foreach ($values as $key=>$value) update_user_meta($uid,'hps_'.$key,$value);
+        if (!isset($_POST['hps_nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['hps_nonce'])), 'hps_save_front')) {
+            return;
+        }
+        $uid = get_current_user_id();
+        $redirect_base = wp_get_referer() ?: $this->page_url('shop-application');
+        $values = array(
+            'name'        => sanitize_text_field(wp_unslash($_POST['shop_name'] ?? '')),
+            'site'        => esc_url_raw(wp_unslash($_POST['shop_site'] ?? '')),
+            'email'       => sanitize_email(wp_unslash($_POST['shop_email'] ?? '')),
+            'phone'       => sanitize_text_field(wp_unslash($_POST['shop_phone'] ?? '')),
+            'address'     => sanitize_text_field(wp_unslash($_POST['shop_address'] ?? '')),
+            'description' => sanitize_textarea_field(wp_unslash($_POST['shop_description'] ?? '')),
+        );
+        $phone_digits = preg_replace('/\D/', '', $values['phone']);
+        if ('' === $values['name'] || !is_email($values['email']) || strlen($phone_digits) < 9) {
+            wp_safe_redirect(add_query_arg('hps_error', rawurlencode($this->t('Перевірте назву магазину, email та коректний номер телефону.', 'Check the shop name, email and phone number.')), $redirect_base));
+            exit;
+        }
+        $values['description'] = function_exists('mb_substr') ? mb_substr($values['description'], 0, 300) : substr($values['description'], 0, 300);
+        foreach ($values as $key => $value) {
+            update_user_meta($uid, 'hps_' . $key, $value);
+        }
+
+        if (!empty($_POST['hps_remove_logo'])) {
+            delete_user_meta($uid, 'hps_logo_id');
+        }
+
         if (!empty($_FILES['shop_logo']['name'])) {
             $file = $_FILES['shop_logo'];
             if (!empty($file['error'])) {
-                wp_safe_redirect(add_query_arg('hps_error', rawurlencode($this->t('Не вдалося завантажити логотип.','Logo upload failed.')), wp_get_referer())); exit;
+                wp_safe_redirect(add_query_arg('hps_error', rawurlencode($this->t('Не вдалося завантажити логотип.', 'Logo upload failed.')), $redirect_base));
+                exit;
+            }
+            if ((int) ($file['size'] ?? 0) > 5 * MB_IN_BYTES) {
+                wp_safe_redirect(add_query_arg('hps_error', rawurlencode($this->t('Логотип не повинен перевищувати 5 МБ.', 'Logo size must not exceed 5 MB.')), $redirect_base));
+                exit;
             }
             require_once ABSPATH . 'wp-admin/includes/file.php';
             require_once ABSPATH . 'wp-admin/includes/media.php';
             require_once ABSPATH . 'wp-admin/includes/image.php';
             $checked = wp_check_filetype_and_ext($file['tmp_name'], $file['name']);
-            if (!in_array($checked['type'], array('image/png','image/jpeg','image/webp'), true)) {
-                wp_safe_redirect(add_query_arg('hps_error', rawurlencode($this->t('Дозволені PNG, JPG або WEBP.','Only PNG, JPG or WEBP images are allowed.')), wp_get_referer())); exit;
+            if (empty($checked['type']) || !in_array($checked['type'], array('image/png', 'image/jpeg', 'image/webp'), true)) {
+                wp_safe_redirect(add_query_arg('hps_error', rawurlencode($this->t('Дозволені лише зображення PNG, JPG або WEBP.', 'Only PNG, JPG or WEBP images are allowed.')), $redirect_base));
+                exit;
             }
             $attachment = media_handle_upload('shop_logo', 0);
-            if (!is_wp_error($attachment)) {
-                update_user_meta($uid,'hps_logo_id',(int)$attachment);
+            if (is_wp_error($attachment)) {
+                wp_safe_redirect(add_query_arg('hps_error', rawurlencode($attachment->get_error_message()), $redirect_base));
+                exit;
+            }
+            update_user_meta($uid, 'hps_logo_id', (int) $attachment);
+        }
+
+        if ($this->is_shop($uid)) {
+            update_user_meta($uid, 'hps_application_status', 'approved');
+            $this->sync_vendor_post($uid);
+        } else {
+            $prev_status = (string) $this->meta($uid, 'application_status');
+            update_user_meta($uid, 'hps_application_status', 'pending');
+            update_user_meta($uid, 'hps_applied_at', current_time('mysql'));
+            if ('pending' !== $prev_status) {
+                $admin_email = sanitize_email((string) get_option('admin_email'));
+                if ($admin_email && is_email($admin_email)) {
+                    $u = get_userdata($uid);
+                    $edit_link = get_edit_user_link($uid);
+                    $body = $this->t("Надійшла нова заявка на створення крамниці:\n\n", "New shop application received:\n\n")
+                        . $this->t('Користувач: ', 'User: ') . ($u ? $u->user_login . ' (' . $u->user_email . ')' : '#' . $uid) . "\n"
+                        . $this->t('Назва крамниці: ', 'Shop name: ') . $values['name'] . "\n"
+                        . $this->t('Телефон: ', 'Phone: ') . $values['phone'] . "\n"
+                        . 'Email: ' . $values['email'] . "\n"
+                        . ($values['site'] ? $this->t('Сайт: ', 'Website: ') . $values['site'] . "\n" : '')
+                        . ($values['address'] ? $this->t('Адреса: ', 'Address: ') . $values['address'] . "\n" : '')
+                        . ($values['description'] ? $this->t('Опис: ', 'Description: ') . $values['description'] . "\n" : '')
+                        . "\n" . $this->t('Перевірити та призначити роль «Крамниця»: ', 'Review and assign Shop role: ') . $edit_link;
+                    wp_mail($admin_email, $this->t('Нова заявка на Крамницю: ', 'New shop application: ') . $values['name'], $body);
+                }
             }
         }
-        if (!$this->is_shop($uid)) update_user_meta($uid,'hps_application_status','pending');
-        wp_safe_redirect(add_query_arg('hps_saved','1',wp_get_referer() ?: $this->page_url('shop-account'))); exit;
+
+        wp_safe_redirect(add_query_arg('hps_saved', '1', $this->page_url('shop-application')));
+        exit;
     }
 
     public function directory() {
-        $users = get_users(array('role'=>'shop','number'=>-1,'orderby'=>'display_name','order'=>'ASC'));
+        $this->enqueue_front_assets_now();
+        $users = get_users(array('role' => 'shop', 'number' => -1, 'orderby' => 'display_name', 'order' => 'ASC'));
         $table_id = 'hps-directory-table';
         $cards_id = 'hps-directory-cards';
-        ob_start();
-        echo $this->styles() . '<div class="hps-wrap"><div class="hps-actions"><button type="button" class="hps-btn" data-hps-view="table">' . esc_html($this->t('Таблиця','Table')) . '</button><button type="button" class="hps-btn" data-hps-view="cards">' . esc_html($this->t('Блоки','Cards')) . '</button></div>';
-        echo '<div class="hps-overflow hps-view" id="' . esc_attr($table_id) . '"><table class="hps-table"><thead><tr><th></th><th>' . esc_html($this->t('Магазин','Shop')) . '</th><th>' . esc_html($this->t('Адреса','Address')) . '</th><th>' . esc_html($this->t('Телефон','Phone')) . '</th><th>' . esc_html($this->t('Опис','Description')) . '</th></tr></thead><tbody>';
-        $cards = '';
+
+        $active_shops = array();
         foreach ($users as $user) {
-            if ($this->shop_is_expired((int)$user->ID)) continue;
-            $uid = (int)$user->ID;
-            if ('approved' === $this->meta($uid,'application_status','approved') || $this->is_shop($uid)) {
-                $name = $this->meta($uid,'name',$user->display_name);
-                $site = $this->meta($uid,'site');
-                $phone = $this->meta($uid,'phone');
-                $address = $this->meta($uid,'address');
-                $desc = $this->meta($uid,'description');
-                $list_url = $this->listings_url($uid);
-                $site_url = $site ? $site : $list_url;
-                $logo = $this->logo_html($uid);
-                echo '<tr><td><a target="_blank" rel="noopener noreferrer" href="' . esc_url($list_url) . '">' . $logo . '</a></td><td><a target="_blank" rel="noopener noreferrer" href="' . esc_url($site_url) . '">' . esc_html($name) . '</a></td><td>' . esc_html($address) . '</td><td><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/','',$phone)) . '">' . esc_html($phone) . '</a></td><td>' . esc_html($desc) . '</td></tr>';
-                $cards .= '<article class="hps-card">' . $logo . '<h3><a target="_blank" rel="noopener noreferrer" href="' . esc_url($site_url) . '">' . esc_html($name) . '</a></h3><p>' . esc_html($address) . '</p><p><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/','',$phone)) . '">' . esc_html($phone) . '</a></p><p>' . esc_html($desc) . '</p><a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($list_url) . '">' . esc_html($this->t('Оголошення магазину','Shop listings')) . '</a></article>';
+            $uid = (int) $user->ID;
+            if ($this->is_shop_active($uid)) {
+                $active_shops[] = $user;
             }
         }
-        echo '</tbody></table></div><div class="hps-grid hps-view" id="' . esc_attr($cards_id) . '" hidden>' . $cards . '</div>';
-        echo '<script>(function(){var w=document.currentScript.parentNode;w.querySelectorAll("[data-hps-view]").forEach(function(b){b.addEventListener("click",function(){var c=b.getAttribute("data-hps-view")==="cards";w.querySelector("#' . esc_js($table_id) . '").hidden=c;w.querySelector("#' . esc_js($cards_id) . '").hidden=!c;});});})();</script></div>';
+
+        ob_start();
+        echo '<div class="hps-wrap">';
+        echo '<div class="hps-actions">';
+        echo '<button type="button" class="hps-btn" data-hps-view="table">' . esc_html($this->t('Таблиця', 'Table')) . '</button>';
+        echo '<button type="button" class="hps-btn hps-btn--secondary" data-hps-view="cards">' . esc_html($this->t('Блоки', 'Cards')) . '</button>';
+        echo '<input type="search" class="hps-directory-search" data-hps-search placeholder="' . esc_attr($this->t('Пошук крамниці...', 'Search shops...')) . '">';
+        echo '</div>';
+
+        if (empty($active_shops)) {
+            echo '<section class="hps-card"><p>' . esc_html($this->t('Активних крамниць поки що немає.', 'No active shops yet.')) . '</p></section></div>';
+            return ob_get_clean();
+        }
+
+        echo '<div class="hps-overflow hps-view" data-hps-panel="table" id="' . esc_attr($table_id) . '"><table class="hps-table"><thead><tr><th></th><th>' . esc_html($this->t('Магазин', 'Shop')) . '</th><th>' . esc_html($this->t('Адреса', 'Address')) . '</th><th>' . esc_html($this->t('Телефон', 'Phone')) . '</th><th>' . esc_html($this->t('Опис', 'Description')) . '</th><th></th></tr></thead><tbody>';
+        $cards = '';
+        foreach ($active_shops as $user) {
+            $uid = (int) $user->ID;
+            $name = $this->meta($uid, 'name', $user->display_name);
+            $site = $this->meta($uid, 'site');
+            $phone = $this->meta($uid, 'phone');
+            $address = $this->meta($uid, 'address');
+            $desc = $this->meta($uid, 'description');
+            $list_url = $this->listings_url($uid);
+            $site_url = $site ? $site : $list_url;
+            $logo = $this->logo_html($uid);
+            $search_attr = esc_attr($name . ' ' . $address . ' ' . $desc);
+
+            echo '<tr data-hps-shop-item="' . $search_attr . '">';
+            echo '<td><a href="' . esc_url($list_url) . '">' . $logo . '</a></td>';
+            echo '<td><strong><a href="' . esc_url($site_url) . '"' . ($site ? ' target="_blank" rel="noopener noreferrer"' : '') . '>' . esc_html($name) . '</a></strong></td>';
+            echo '<td>' . esc_html($address) . '</td>';
+            echo '<td>' . ($phone ? '<a href="tel:' . esc_attr(preg_replace('/[^0-9+]/', '', $phone)) . '">' . esc_html($phone) . '</a>' : '—') . '</td>';
+            echo '<td>' . esc_html($desc) . '</td>';
+            echo '<td><a class="hps-btn" href="' . esc_url($list_url) . '">' . esc_html($this->t('Оголошення', 'Listings')) . ' (' . (int) $this->listings_count($uid) . ')</a></td>';
+            echo '</tr>';
+
+            $cards .= '<article class="hps-card" data-hps-shop-item="' . $search_attr . '">'
+                . $logo
+                . '<h3><a href="' . esc_url($site_url) . '"' . ($site ? ' target="_blank" rel="noopener noreferrer"' : '') . '>' . esc_html($name) . '</a></h3>'
+                . ($address ? '<p>' . esc_html($address) . '</p>' : '')
+                . ($phone ? '<p><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/', '', $phone)) . '">' . esc_html($phone) . '</a></p>' : '')
+                . ($desc ? '<p>' . esc_html($desc) . '</p>' : '')
+                . '<a class="hps-btn" href="' . esc_url($list_url) . '">' . esc_html($this->t('Оголошення магазину', 'Shop listings')) . ' (' . (int) $this->listings_count($uid) . ')</a>'
+                . '</article>';
+        }
+        echo '</tbody></table></div>';
+        echo '<div class="hps-grid hps-view" data-hps-panel="cards" id="' . esc_attr($cards_id) . '" hidden>' . $cards . '</div>';
+        echo '</div>';
         return ob_get_clean();
     }
 
     private function paybox_service_id() {
         $fn = '\\UAPM\\PayBox\\upb_service_id';
-        return function_exists($fn) ? (int)call_user_func($fn, HPS_SERVICE) : 0;
+        return function_exists($fn) ? (int) call_user_func($fn, HPS_SERVICE) : 0;
     }
 
     private function freemius_checkout_url($uid) {
@@ -337,7 +710,9 @@ final class HPS_Plugin {
             if ($service) {
                 $url = call_user_func('\\UAPM\\PayBox\\UPB_Freemius::checkout_url', $service);
                 $user = get_userdata($uid);
-                if ($url && $user instanceof WP_User && is_email($user->user_email)) return add_query_arg(array('user_email'=>$user->user_email,'readonly_user'=>'true'),$url);
+                if ($url && $user instanceof WP_User && is_email($user->user_email)) {
+                    return add_query_arg(array('user_email' => $user->user_email, 'readonly_user' => 'true'), $url);
+                }
             }
         }
         return '';
@@ -356,508 +731,1589 @@ final class HPS_Plugin {
 
     private function paybox_status($uid) {
         $id = $this->paybox_service_id();
-        if (!$id || !class_exists('\\UAPM\\PayBox\\UPB_Premium')) return array();
-        $state = call_user_func('\\UAPM\\PayBox\\UPB_Premium::state', (int)$uid, $id);
+        if (!$id || !class_exists('\\UAPM\\PayBox\\UPB_Premium')) {
+            return array();
+        }
+        $state = call_user_func('\\UAPM\\PayBox\\UPB_Premium::state', (int) $uid, $id);
         global $wpdb;
         $table = $wpdb->prefix . 'upb_licenses';
         $user = get_userdata($uid);
-        if (!$user instanceof WP_User) return array();
-        $email = sanitize_email($user->user_email);
-        $row = $wpdb->get_row($wpdb->prepare("SELECT license_id,status,expires,environment,payment_amount,payment_currency,updated_at FROM {$table} WHERE service_id=%d AND LOWER(email)=LOWER(%s) AND status='active' ORDER BY updated_at DESC,id DESC LIMIT 1", $id, $email), ARRAY_A);
-        if ($row) {
-            $payment_key = 'upb:' . $row['license_id'] . ':' . $row['updated_at'];
-            $history = get_user_meta($uid,'hps_payments',true);
-            if (!is_array($history)) $history = array();
-            $known = array_column($history,'source_key');
-            if (!in_array($payment_key,$known,true)) {
-                $history[] = array('source_key'=>$payment_key,'amount'=>$row['payment_amount'].' '.$row['payment_currency'],'amount_numeric'=>(float)$row['payment_amount'],'currency'=>$row['payment_currency'],'method'=>('privat_konvert' === $row['environment'] ? 'privat' : 'freemius'),'date'=>substr($row['updated_at'],0,10),'until'=>$row['expires'] ? wp_date('Y-m-d',(int)$row['expires']) : $this->t('Безстроково','Lifetime'));
-                update_user_meta($uid,'hps_payments',$history);
+        if (!$user instanceof WP_User) {
+            return array();
+        }
+        $exists = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table));
+        if ($exists === $table && is_email($user->user_email)) {
+            $email = sanitize_email($user->user_email);
+            $row = $wpdb->get_row(
+                $wpdb->prepare(
+                    "SELECT license_id,status,expires,environment,payment_amount,payment_currency,updated_at FROM {$table} WHERE service_id=%d AND LOWER(email)=LOWER(%s) AND status='active' ORDER BY updated_at DESC,id DESC LIMIT 1",
+                    $id,
+                    $email
+                ),
+                ARRAY_A
+            );
+            if ($row) {
+                $payment_key = 'upb:' . $row['license_id'] . ':' . $row['updated_at'];
+                $history = get_user_meta($uid, 'hps_payments', true);
+                if (!is_array($history)) {
+                    $history = array();
+                }
+                $known = array_column($history, 'source_key');
+                if (!in_array($payment_key, $known, true)) {
+                    $history[] = array(
+                        'source_key'     => $payment_key,
+                        'amount'         => $row['payment_amount'] . ' ' . $row['payment_currency'],
+                        'amount_numeric' => (float) $row['payment_amount'],
+                        'currency'       => $row['payment_currency'],
+                        'method'         => ('privat_konvert' === $row['environment'] ? 'privat' : 'freemius'),
+                        'date'           => substr((string) $row['updated_at'], 0, 10),
+                        'until'          => $row['expires'] ? wp_date('Y-m-d', (int) $row['expires']) : $this->t('Безстроково', 'Lifetime'),
+                    );
+                    update_user_meta($uid, 'hps_payments', $history);
+                }
             }
         }
-        if (!empty($state['expires'])) update_user_meta($uid,'hps_expires',wp_date('Y-m-d',(int)$state['expires']));
-        elseif (isset($state['state']) && 'unlimited' === $state['state']) delete_user_meta($uid,'hps_expires');
-        return $state;
+        if (!empty($state['expires'])) {
+            update_user_meta($uid, 'hps_expires', wp_date('Y-m-d', (int) $state['expires']));
+        } elseif (isset($state['state']) && 'unlimited' === $state['state']) {
+            delete_user_meta($uid, 'hps_expires');
+        }
+        return is_array($state) ? $state : array();
     }
 
     public function account() {
-        if (!is_user_logged_in()) return $this->styles() . '<div class="hps-wrap">' . esc_html($this->t('Увійдіть, щоб відкрити кабінет крамниці.','Log in to access the shop account.')) . '</div>';
-        $uid = get_current_user_id();
-        if (!$this->is_shop($uid)) {
-            $listings_url = $this->listings_url($uid);
-            $output = $this->styles() . '<div class="hps-wrap"><h2>' . esc_html($this->t('Мій кабінет продавця','My seller account')) . '</h2>';
-            $output .= '<section class="hps-card"><h3>' . esc_html($this->t('Мої оголошення','My listings')) . '</h3><p>' . esc_html($this->t('Керуйте своїми оголошеннями та замовленнями в одному місці.','Manage your listings and orders in one place.')) . '</p><a class="hps-btn" href="' . esc_url($listings_url) . '">' . esc_html($this->t('Переглянути мої оголошення','View my listings')) . '</a> <a class="hps-btn" href="' . esc_url($this->page_url('shop-application')) . '">' . esc_html($this->t('Подати заявку на Крамницю','Apply for a Shop')) . '</a></section>';
-            if (shortcode_exists('ua_hpnp_seller_orders')) {
-                $output .= do_shortcode('[ua_hpnp_seller_orders]');
-            }
-            if (shortcode_exists('ua_hpnp_buyer_orders')) {
-                $output .= do_shortcode('[ua_hpnp_buyer_orders]');
-            }
-            if (!shortcode_exists('ua_hpnp_seller_orders')) {
-                $output .= '<section class="hps-card"><p>' . esc_html($this->t('Для керування доставкою активуйте плагін UA HP Nova Poshta.','Activate UA HP Nova Poshta to manage delivery orders.')) . '</p></section>';
-            }
-            $output .= '</div>';
-            return $output;
+        $this->enqueue_front_assets_now();
+        if (!is_user_logged_in()) {
+            return '<div class="hps-wrap"><section class="hps-card"><h2>' . esc_html($this->t('Кабінет продавця та крамниці', 'Seller & Shop cabinet')) . '</h2><p>' . esc_html($this->t('Увійдіть, щоб переглянути свої оголошення, замовлення та налаштування.', 'Log in to access your listings, orders and settings.')) . '</p>' . wp_login_form(array('echo' => false)) . '</section></div>';
         }
-        $state = $this->paybox_status($uid);
-        $end = $this->meta($uid,'expires');
-        $days = $end ? max(0,(int)floor((strtotime($end . ' 23:59:59') - current_time('timestamp')) / DAY_IN_SECONDS)) : 0;
+
+        $uid = get_current_user_id();
         $count = $this->listings_count($uid);
-        $history = get_user_meta($uid,'hps_payments',true);
-        if (!is_array($history)) $history = array();
+        $listings_url = $this->listings_url($uid);
+
+        if (!$this->is_shop($uid)) {
+            $status = (string) $this->meta($uid, 'application_status');
+            ob_start();
+            echo '<div class="hps-wrap"><h2>' . esc_html($this->t('Мій кабінет продавця', 'My seller account')) . '</h2>';
+            echo '<div class="hps-grid">';
+            echo '<section class="hps-card"><h3>' . esc_html($this->t('Мої оголошення', 'My listings')) . '</h3><div class="hps-count">' . (int) $count . '</div><a class="hps-btn" href="' . esc_url($listings_url) . '">' . esc_html($this->t('Переглянути оголошення', 'View my listings')) . '</a></section>';
+            echo '<section class="hps-card"><h3>' . esc_html($this->t('Статус Крамниці', 'Shop status')) . '</h3>';
+            if ('pending' === $status) {
+                echo '<p>' . esc_html($this->t('Вашу заявку на роль «Крамниця» надіслано та очікує перевірки адміністратором.', 'Your Shop application has been submitted and is waiting for administrator approval.')) . '</p>';
+                echo '<a class="hps-btn hps-btn--secondary" href="' . esc_url($this->page_url('shop-application')) . '">' . esc_html($this->t('Редагувати заявку', 'Edit application')) . '</a>';
+            } else {
+                echo '<p>' . esc_html($this->t('Бажаєте отримати сторінку крамниці у каталозі та масовий імпорт оголошень з CSV?', 'Want a shop page in the directory and bulk CSV listing import?')) . '</p>';
+                echo '<a class="hps-btn" href="' . esc_url($this->page_url('shop-application')) . '">' . esc_html($this->t('Подати заявку на Крамницю', 'Apply for a Shop')) . '</a>';
+            }
+            echo '</section></div>';
+
+            echo '<div class="hps-tabs"><button type="button" class="hps-tab is-active" data-hps-tab="seller-orders">' . esc_html($this->t('Замовлення моїх товарів (Продавець)', 'Incoming seller orders')) . '</button><button type="button" class="hps-tab" data-hps-tab="buyer-orders">' . esc_html($this->t('Мої покупки (Нова пошта)', 'My purchases (Nova Poshta)')) . '</button></div>';
+            echo '<div data-hps-tabpanel="seller-orders">';
+            if (shortcode_exists('ua_hpnp_seller_orders')) {
+                echo do_shortcode('[ua_hpnp_seller_orders]');
+            } else {
+                echo '<section class="hps-card"><p>' . esc_html($this->t('Активуйте плагін UA HP Nova Poshta для прийому замовлень.', 'Activate UA HP Nova Poshta to manage orders.')) . '</p></section>';
+            }
+            echo '</div>';
+            echo '<div data-hps-tabpanel="buyer-orders" hidden>';
+            if (shortcode_exists('ua_hpnp_buyer_orders')) {
+                echo do_shortcode('[ua_hpnp_buyer_orders]');
+            }
+            echo '</div></div>';
+            return ob_get_clean();
+        }
+
+        $this->paybox_status($uid);
+        $end = (string) $this->meta($uid, 'expires');
+        $today = current_time('Y-m-d');
+        $is_expired = ('' !== $end && $end < $today);
+        $days = $end ? max(0, (int) floor((strtotime($end . ' 23:59:59') - current_time('timestamp')) / DAY_IN_SECONDS)) : 0;
+
+        $history = get_user_meta($uid, 'hps_payments', true);
+        if (!is_array($history)) {
+            $history = array();
+        }
         $rows = '';
         foreach (array_reverse($history) as $payment) {
             $rows .= '<tr><td>' . esc_html($payment['date'] ?? '') . '</td><td>' . esc_html($payment['amount'] ?? '') . '</td><td>' . esc_html($this->method_label($payment['method'] ?? '')) . '</td><td>' . esc_html($payment['until'] ?? '') . '</td></tr>';
         }
         $freemius_url = $this->freemius_checkout_url($uid);
         $privat_url = $this->privat_checkout_url();
-        $paypal_url = '';
+
         ob_start();
-        echo $this->styles() . '<div class="hps-wrap"><h2>' . esc_html($this->t('Кабінет крамниці','Shop account')) . '</h2>';
-        if (shortcode_exists('ua_hpnp_seller_orders')) { echo do_shortcode('[ua_hpnp_seller_orders]'); }
-        if (shortcode_exists('ua_hpnp_buyer_orders')) { echo do_shortcode('[ua_hpnp_buyer_orders]'); }
-        if (isset($_GET['hps_saved'])) echo $this->notice($this->t('Дані оновлено.','Details updated.'));
-        echo '<div class="hps-grid"><section class="hps-card"><h3>' . esc_html($this->meta($uid,'name')) . '</h3>' . $this->logo_html($uid) . '<p>' . esc_html($this->meta($uid,'email')) . '</p><p><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/','',$this->meta($uid,'phone'))) . '">' . esc_html($this->meta($uid,'phone')) . '</a></p><p>' . esc_html($this->meta($uid,'address')) . '</p><a class="hps-btn" href="' . esc_url($this->page_url('shop-application')) . '">' . esc_html($this->t('Редагувати дані','Edit details')) . '</a></section>';
-        echo '<section class="hps-card"><h3>' . esc_html($this->t('Мої оголошення','My listings')) . '</h3><div class="hps-count">' . (int)$count . '</div><a class="hps-btn" href="' . esc_url($this->listings_url($uid)) . '">' . esc_html($this->t('Переглянути оголошення','View listings')) . '</a></section>';
-        echo '<section class="hps-card"><h3>' . esc_html($this->t('Термін дії крамниці','Shop subscription')) . '</h3><p><strong>' . esc_html($end ? $end : $this->t('Не встановлено','Not set')) . '</strong></p><p>' . esc_html($end ? sprintf($this->t('Залишилося днів: %d','Days remaining: %d'),$days) : '') . '</p></section></div>';
-        echo '<section class="hps-card"><h3>' . esc_html($this->t('Продовжити крамницю','Renew shop')) . '</h3>';
-        if ('uk' === $this->lang) {
-            if ($freemius_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($freemius_url) . '">' . esc_html($this->t('Оплатити Freemius','Pay with Freemius')) . '</a>';
-            if ($privat_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($privat_url) . '">' . esc_html($this->t('Приват Конверт','Privat Envelope')) . '</a>';
-            if ($paypal_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($paypal_url) . '">PayPal</a>';
-        } else {
-            if ($freemius_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($freemius_url) . '">' . esc_html($this->t('Оплатити Freemius','Pay with Freemius')) . '</a>';
+        echo '<div class="hps-wrap"><h2>' . esc_html($this->t('Кабінет крамниці', 'Shop account')) . '</h2>';
+        if (isset($_GET['hps_saved'])) {
+            echo $this->notice($this->t('Дані оновлено.', 'Details updated.'));
         }
-        if (!$freemius_url && !$privat_url) echo '<p class="hps-muted">' . esc_html($this->t('Оплату ще не налаштовано. Перевірте послугу hivepress-shops у UA Project Manager → UA Pay Box.','Payments are not configured yet. Check the hivepress-shops service in UA Project Manager → UA Pay Box.')) . '</p>';
-        echo '<p class="hps-muted">' . esc_html($this->t('Платежі Freemius синхронізуються через UA Project Manager / Pay Box. Приват Конверт і готівку адміністратор додає вручну після перевірки.','Freemius payments sync through UA Project Manager / Pay Box. Privat Envelope and cash payments are entered manually by the administrator after verification.')) . '</p></section>';
-        echo '<section class="hps-card"><h3>' . esc_html($this->t('Додавання оголошень','Listing management')) . '</h3><p class="hps-muted">' . esc_html($this->t('Масове завантаження оголошень виконує адміністратор. Щоб додати або оновити багато оголошень, зверніться до адміністрації сайту. Самостійний CSV-імпорт та експорт для крамниць не передбачений.','Bulk listing uploads are handled by the site administrator. Contact the administrator to add or update many listings. Self-service CSV import and export are not available to shops.')) . '</p></section>';
-        echo '<section class="hps-card"><h3>' . esc_html($this->t('Історія оплат','Payment history')) . '</h3><div class="hps-overflow"><table class="hps-table"><thead><tr><th>' . esc_html($this->t('Дата','Date')) . '</th><th>' . esc_html($this->t('Сума','Amount')) . '</th><th>' . esc_html($this->t('Метод','Method')) . '</th><th>' . esc_html($this->t('Діє до','Expires')) . '</th></tr></thead><tbody>' . ($rows ?: '<tr><td colspan="4">' . esc_html($this->t('Оплат поки немає.','No payments recorded yet.')) . '</td></tr>') . '</tbody></table></div></section></div>';
+        if ($is_expired) {
+            echo $this->notice($this->t('Термін дії крамниці завершився (' . $end . '). Ваша крамниця тимчасово прихована з каталогу до продовження.', 'Your shop subscription expired (' . $end . '). Renew below to restore visibility in the directory.'), 'warn');
+        }
+
+        echo '<div class="hps-grid">';
+        echo '<section class="hps-card"><h3>' . esc_html($this->meta($uid, 'name', wp_get_current_user()->display_name)) . '</h3>' . $this->logo_html($uid) . '<p>' . esc_html($this->meta($uid, 'email')) . '</p>';
+        $phone = $this->meta($uid, 'phone');
+        if ($phone) {
+            echo '<p><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/', '', $phone)) . '">' . esc_html($phone) . '</a></p>';
+        }
+        echo '<p>' . esc_html($this->meta($uid, 'address')) . '</p>';
+        echo '<a class="hps-btn" href="' . esc_url($this->page_url('shop-application')) . '">' . esc_html($this->t('Редагувати дані та логотип', 'Edit details & logo')) . '</a></section>';
+
+        echo '<section class="hps-card"><h3>' . esc_html($this->t('Мої оголошення', 'My listings')) . '</h3><div class="hps-count">' . (int) $count . '</div>';
+        echo '<a class="hps-btn" href="' . esc_url($listings_url) . '">' . esc_html($this->t('Переглянути оголошення', 'View listings')) . '</a>';
+        echo '<a class="hps-btn hps-btn--secondary" href="' . esc_url($this->page_url('shops')) . '">' . esc_html($this->t('Каталог крамниць', 'Shop directory')) . '</a></section>';
+
+        echo '<section class="hps-card"><h3>' . esc_html($this->t('Термін дії крамниці', 'Shop subscription')) . '</h3>';
+        echo '<p><strong>' . esc_html($end ? $end : $this->t('Без обмеження терміну', 'No expiry date set')) . '</strong></p>';
+        if ($end) {
+            echo '<p class="hps-muted">' . esc_html($is_expired ? $this->t('Термін минув', 'Expired') : sprintf($this->t('Залишилося днів: %d', 'Days remaining: %d'), $days)) . '</p>';
+        }
+        echo '</section></div>';
+
+        // Nova Poshta Orders tabs (Seller & Buyer)
+        echo '<div class="hps-tabs">';
+        echo '<button type="button" class="hps-tab is-active" data-hps-tab="seller-orders">' . esc_html($this->t('Замовлення покупців (Продавець)', 'Seller orders (Nova Poshta)')) . '</button>';
+        echo '<button type="button" class="hps-tab" data-hps-tab="buyer-orders">' . esc_html($this->t('Мої покупки', 'My purchases')) . '</button>';
+        echo '</div>';
+        echo '<div data-hps-tabpanel="seller-orders">';
+        if (shortcode_exists('ua_hpnp_seller_orders')) {
+            echo do_shortcode('[ua_hpnp_seller_orders]');
+        }
+        echo '</div>';
+        echo '<div data-hps-tabpanel="buyer-orders" hidden>';
+        if (shortcode_exists('ua_hpnp_buyer_orders')) {
+            echo do_shortcode('[ua_hpnp_buyer_orders]');
+        }
+        echo '</div>';
+
+        // Embedded Frontend CSV Import / Export Module (strictly scoped to current shop user)
+        echo $this->render_shop_csv_block();
+
+        // Renew Shop Card
+        echo '<section class="hps-card"><h3>' . esc_html($this->t('Продовжити крамницю', 'Renew shop')) . '</h3>';
+        if ('uk' === $this->lang) {
+            if ($freemius_url) {
+                echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($freemius_url) . '">' . esc_html($this->t('Оплатити Freemius', 'Pay with Freemius')) . '</a>';
+            }
+            if ($privat_url) {
+                echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($privat_url) . '">' . esc_html($this->t('Приват Конверт', 'Privat Envelope')) . '</a>';
+            }
+        } elseif ($freemius_url) {
+            echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($freemius_url) . '">' . esc_html($this->t('Оплатити Freemius', 'Pay with Freemius')) . '</a>';
+        }
+        if (!$freemius_url && !$privat_url) {
+            echo '<p class="hps-muted">' . esc_html($this->t('Продовження терміну крамниці налаштовується через UA Project Manager → UA Pay Box або вручну адміністратором.', 'Renewals are managed via UA Project Manager → UA Pay Box or manually by the administrator.')) . '</p>';
+        }
+        echo '</section>';
+
+        // Payment history
+        echo '<section class="hps-card"><h3>' . esc_html($this->t('Історія оплат', 'Payment history')) . '</h3><div class="hps-overflow"><table class="hps-table"><thead><tr><th>' . esc_html($this->t('Дата', 'Date')) . '</th><th>' . esc_html($this->t('Сума', 'Amount')) . '</th><th>' . esc_html($this->t('Метод', 'Method')) . '</th><th>' . esc_html($this->t('Діє до', 'Expires')) . '</th></tr></thead><tbody>' . ($rows ?: '<tr><td colspan="4">' . esc_html($this->t('Оплат поки немає.', 'No payments recorded yet.')) . '</td></tr>') . '</tbody></table></div></section>';
+        echo '</div>';
+        return ob_get_clean();
+    }
+
+    private function render_shop_csv_block() {
+        $nonce = wp_create_nonce('hps_csv_nonce');
+        $tpl_semi = add_query_arg(array('action' => 'hps_csv_export', 'tpl' => '1', 'sep' => 'semi', 'nonce' => $nonce), admin_url('admin-ajax.php'));
+        $tpl_comma = add_query_arg(array('action' => 'hps_csv_export', 'tpl' => '1', 'sep' => 'comma', 'nonce' => $nonce), admin_url('admin-ajax.php'));
+
+        ob_start();
+        echo '<section class="hps-card" id="hps-csv-root">';
+        echo '<h3>' . esc_html($this->t('Масове завантаження та експорт оголошень (CSV)', 'Bulk CSV import & export')) . '</h3>';
+        echo '<p class="hps-muted">' . esc_html($this->t('Скачайте примірник файлу CSV з актуальними колонками та атрибутами сайту, заповніть свої товари і завантажте файл назад. Імпорт та оновлення працюють лише для оголошень вашої крамниці.', 'Download a CSV sample file with the site columns and attributes, fill in your listings, and upload the file back. All imports and updates are strictly limited to your own shop listings.')) . '</p>';
+
+        // Step 1: Download template & Export
+        echo '<div class="hps-actions">';
+        echo '<a class="hps-btn" href="' . esc_url($tpl_semi) . '">' . esc_html($this->t('Скачати примірник файлу (CSV ;)', 'Download CSV sample (;)')) . '</a>';
+        echo '<a class="hps-btn hps-btn--secondary" href="' . esc_url($tpl_comma) . '">' . esc_html($this->t('Примірник CSV (,)', 'CSV sample (,)')) . '</a>';
+        echo '<button type="button" class="hps-btn hps-btn--secondary hps-csv-export-btn" data-sep=";">' . esc_html($this->t('Експортувати мої оголошення (CSV ;)', 'Export my listings (;)')) . '</button>';
+        echo '<button type="button" class="hps-btn hps-btn--secondary hps-csv-export-btn" data-sep=",">' . esc_html($this->t('Експорт (,)', 'Export (,)')) . '</button>';
+        echo '<button type="button" class="hps-btn hps-btn--danger" id="hps-exp-stop" style="display:none">' . esc_html($this->t('Зупинити експорт', 'Stop export')) . '</button>';
+        echo '</div>';
+
+        echo '<div id="hps-exp-prog-wrap" style="display:none"><div class="hps-progress-wrap"><div class="hps-progress-bar" id="hps-exp-prog-bar"></div></div><div class="hps-muted" id="hps-exp-prog-text"></div></div>';
+
+        // Step 2: Upload & Map
+        echo '<div class="hps-csv-box">';
+        echo '<label for="hps-csv-file">' . esc_html($this->t('Завантажити файл CSV (.csv)', 'Upload CSV file (.csv)')) . '</label>';
+        echo '<input type="file" id="hps-csv-file" accept=".csv,text/csv">';
+
+        echo '<div class="hps-csv-modes">';
+        echo '<label><input type="radio" name="hps_csv_mode" value="create" checked> ' . esc_html($this->t('Створити нові оголошення', 'Create new listings')) . '</label>';
+        echo '<label><input type="radio" name="hps_csv_mode" value="id"> ' . esc_html($this->t('Оновити мої за ID', 'Update mine by ID')) . '</label>';
+        echo '<label><input type="radio" name="hps_csv_mode" value="sku"> ' . esc_html($this->t('Оновити мої за Артикулом (SKU)', 'Update mine by SKU')) . '</label>';
+        echo '</div>';
+
+        echo '<div id="hps-csv-missing-wrap" style="display:none">';
+        echo '<label class="hps-csv-check"><input type="checkbox" id="hps-csv-create-missing" checked> ' . esc_html($this->t('Створювати нове оголошення, якщо ID або Артикул не знайдено серед моїх товарів', 'Create a new listing if ID or SKU is not found among my listings')) . '</label>';
+        echo '</div>';
+
+        echo '<div id="hps-csv-map-wrap" style="display:none;margin-top:12px">';
+        echo '<p class="hps-muted" id="hps-csv-summary"></p>';
+        echo '<div class="hps-overflow"><table class="hps-table"><thead><tr><th>' . esc_html($this->t('Колонка у файлі', 'File column')) . '</th><th>' . esc_html($this->t('Приклад значення', 'Sample value')) . '</th><th>' . esc_html($this->t('Поле на сайті', 'Site field')) . '</th><th>' . esc_html($this->t('Статус', 'Status')) . '</th></tr></thead><tbody id="hps-csv-map-body"></tbody></table></div>';
+        echo '<div class="hps-actions" style="margin-top:12px">';
+        echo '<button type="button" class="hps-btn hps-btn--secondary" id="hps-csv-automatch">' . esc_html($this->t('Автопідбір колонок', 'Auto-match columns')) . '</button>';
+        echo '<button type="button" class="hps-btn" id="hps-csv-import">' . esc_html($this->t('Імпортувати оголошення', 'Import listings')) . '</button>';
+        echo '<button type="button" class="hps-btn hps-btn--secondary" id="hps-csv-analyze" style="display:none">' . esc_html($this->t('Перечитати файл', 'Re-read file')) . '</button>';
+        echo '<button type="button" class="hps-btn hps-btn--danger" id="hps-csv-import-stop" style="display:none">' . esc_html($this->t('Зупинити імпорт', 'Stop import')) . '</button>';
+        echo '</div></div>';
+
+        echo '<div id="hps-csv-prog-wrap" style="display:none"><div class="hps-progress-wrap"><div class="hps-progress-bar" id="hps-csv-prog-bar"></div></div><div class="hps-muted" id="hps-csv-prog-text"></div></div>';
+        echo '<div id="hps-csv-msg" class="hps-notice" style="display:none"></div>';
+        echo '</div></section>';
         return ob_get_clean();
     }
 
     private function method_label($method) {
-        $map = array('freemius'=>'Freemius','privat'=>$this->t('Приват Конверт','Privat Envelope'),'envelope'=>$this->t('Приват Конверт','Privat Envelope'),'paypal'=>'PayPal','cash'=>$this->t('Готівка','Cash'),'liqpay'=>'LiqPay');
+        $map = array(
+            'freemius' => 'Freemius',
+            'privat'   => $this->t('Приват Конверт', 'Privat Envelope'),
+            'envelope' => $this->t('Приват Конверт', 'Privat Envelope'),
+            'paypal'   => 'PayPal',
+            'cash'     => $this->t('Готівка', 'Cash'),
+            'liqpay'   => 'LiqPay',
+        );
         return isset($map[$method]) ? $map[$method] : $method;
     }
 
     public function instructions() {
+        $this->enqueue_front_assets_now();
         $items = array(
-            $this->t('Заповніть дані магазину в кабінеті та завантажте логотип. Назвіть файл відповідно до логіну WordPress, наприклад username.png.','Complete your shop profile and upload a logo. Name the file after your WordPress login, for example username.png.'),
-            $this->t('Після призначення ролі «Крамниця» ваші оголошення автоматично належать вашому магазину.','After the Shop role is assigned, listings you create belong to your shop automatically.'),
-            $this->t('Публічний каталог показує крамниці, яким адміністратор призначив відповідну роль.','The public directory displays shops approved by the administrator.'),
-            $this->t('У кабінеті доступні статистика оголошень, історія оплат і дата завершення підписки. За 7 днів до завершення ми надішлемо нагадування.','Your account shows listing statistics, payment history and subscription expiry. We send a reminder 7 days before expiry.'),
+            $this->t('Зареєструйтесь на сайті як звичайний користувач.', 'Register on the site as a regular user.'),
+            $this->t('Заповніть форму на сторінці «Заявка на створення крамниці»: назва, сайт, email, телефон, адреса, логотип та короткий опис до 300 символів.', 'Submit the shop application form: shop name, website, contact email, phone, address, logo and short description (up to 300 characters).'),
+            $this->t('Після перевірки та призначення ролі «Крамниця» адміністратором ваш магазин зʼявиться у каталозі, а на оголошеннях відображатимуться контакти крамниці.', 'Once approved and assigned the Shop role by the administrator, your shop appears in the public directory and displays contacts on listings.'),
+            $this->t('У кабінеті крамниці ви бачите замовлення Нової пошти, історію оплат, термін дії та можете завантажити примірник CSV або масово імпортувати оголошення.', 'In your Shop Cabinet you can manage Nova Poshta orders, subscription status, and download CSV samples or import listings in bulk.'),
+            $this->t('Змінювати контакти, опис, назву і логотип ви можете самостійно у будь-який час через сторінку «Заявка на створення крамниці».', 'You can update your shop contacts, description, name and logo anytime via the shop application page.'),
         );
-        $out = $this->styles() . '<div class="hps-wrap"><section class="hps-card"><h2>' . esc_html($this->t('Інструкція для крамниці','Shop instructions')) . '</h2><ol>';
-        foreach ($items as $item) $out .= '<li>' . esc_html($item) . '</li>';
-        return $out . '</ol><p>' . esc_html($this->t('Замовлення Нової пошти та оголошення доступні у вашому кабінеті продавця.','Nova Poshta orders and listings are available in your seller account.')) . '</p></section></div>';
+        $out = '<div class="hps-wrap"><section class="hps-card"><h2>' . esc_html($this->t('Інструкція для крамниці', 'Shop instructions')) . '</h2><ol>';
+        foreach ($items as $item) {
+            $out .= '<li style="margin-bottom:8px">' . esc_html($item) . '</li>';
+        }
+        $out .= '</ol><div class="hps-actions">';
+        $out .= '<a class="hps-btn" href="' . esc_url($this->page_url('shop-application')) . '">' . esc_html($this->t('Заявка / Редагування крамниці', 'Shop application / Edit')) . '</a>';
+        $out .= '<a class="hps-btn hps-btn--secondary" href="' . esc_url($this->page_url('shop-account')) . '">' . esc_html($this->t('Кабінет крамниці', 'Shop account')) . '</a>';
+        $out .= '</div></section></div>';
+        return $out;
     }
 
-    private function listing_contacts_markup($uid) {
-        $name = $this->meta($uid,'name',get_the_author_meta('display_name',$uid));
-        $phone = $this->meta($uid,'phone');
-        $address = $this->meta($uid,'address');
-        $site = $this->meta($uid,'site');
-        $map = $address ? '<iframe class="hps-map" loading="lazy" referrerpolicy="no-referrer-when-downgrade" src="https://maps.google.com/maps?q=' . rawurlencode($address) . '&output=embed" title="' . esc_attr($this->t('Мапа магазину','Shop map')) . '"></iframe>' : '';
-        return '<section class="hps-card hps-wrap hps-shop-contacts"><h3>' . esc_html($this->t('Контакти магазину','Shop contacts')) . '</h3><div class="hps-grid"><div>' . $this->logo_html($uid) . '<p><strong>' . esc_html($name) . '</strong></p>' . ($site ? '<p><a target="_blank" rel="noopener noreferrer" href="' . esc_url($site) . '">' . esc_html($site) . '</a></p>' : '') . '<p><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/','',$phone)) . '">' . esc_html($phone) . '</a></p><p>' . esc_html($address) . '</p></div><div>' . $map . '</div></div></section>';
+    private function build_listing_contacts_html($post) {
+        if (!$post instanceof WP_Post) {
+            return '';
+        }
+        $uid = (int) $post->post_author;
+        if (!$this->is_shop_active($uid)) {
+            return '';
+        }
+        $name = $this->meta($uid, 'name', get_the_author_meta('display_name', $uid));
+        $phone = $this->meta($uid, 'phone');
+        $address = $this->meta($uid, 'address');
+        $site = $this->meta($uid, 'site');
+        $desc = $this->meta($uid, 'description');
+        $map = $address ? '<iframe class="hps-map" loading="lazy" referrerpolicy="no-referrer-when-downgrade" src="https://maps.google.com/maps?q=' . rawurlencode($address) . '&output=embed" title="' . esc_attr($this->t('Мапа магазину', 'Shop map')) . '"></iframe>' : '';
+        return '<section class="hps-card hps-wrap"><h3>' . esc_html($this->t('Контакти крамниці', 'Shop contacts')) . '</h3><div class="hps-grid"><div>'
+            . $this->logo_html($uid)
+            . '<p><strong><a href="' . esc_url($this->listings_url($uid)) . '">' . esc_html($name) . '</a></strong></p>'
+            . ($desc ? '<p class="hps-muted">' . esc_html($desc) . '</p>' : '')
+            . ($site ? '<p><a target="_blank" rel="noopener noreferrer" href="' . esc_url($site) . '">' . esc_html($site) . '</a></p>' : '')
+            . ($phone ? '<p><a href="tel:' . esc_attr(preg_replace('/[^0-9+]/', '', $phone)) . '">' . esc_html($phone) . '</a></p>' : '')
+            . ($address ? '<p>' . esc_html($address) . '</p>' : '')
+            . '</div>' . ($map ? '<div>' . $map . '</div>' : '') . '</div></section>';
     }
 
-    public function listing_contacts_template($template) {
-        if (is_admin() || !is_singular('hp_listing')) return $template;
-        $post = get_post();
-        if (!$post || !$this->is_shop((int)$post->post_author) || !function_exists('hivepress')) return $template;
-        $markup = $this->listing_contacts_markup((int)$post->post_author);
-        $merged = hivepress()->template->merge_blocks($template, array(
+    public function inject_listing_contacts($template) {
+        if (!function_exists('hivepress') || !is_singular('hp_listing')) {
+            return $template;
+        }
+        $post = get_post(get_queried_object_id());
+        $html = $this->build_listing_contacts_html($post);
+        if ('' === $html) {
+            return $template;
+        }
+        $this->contacts_rendered = true;
+        return hivepress()->template->merge_blocks($template, array(
             'page_content' => array(
                 'blocks' => array(
-                    'hps_shop_contacts' => array('type'=>'content','content'=>$markup,'_order'=>90),
+                    'hps_shop_contacts' => array(
+                        'type'    => 'content',
+                        'content' => $html,
+                        '_order'  => 90,
+                    ),
                 ),
             ),
         ));
-        $json = wp_json_encode($merged);
-        $this->contacts_template_rendered = is_string($json) && false !== strpos($json,'hps_shop_contacts');
-        return $merged;
     }
 
     public function listing_contacts($content) {
-        if (is_admin() || $this->contacts_template_rendered || !is_singular('hp_listing') || !in_the_loop() || !is_main_query()) return $content;
+        if (is_admin() || $this->contacts_rendered || !is_singular('hp_listing') || !in_the_loop() || !is_main_query()) {
+            return $content;
+        }
+        $this->enqueue_front_assets_now();
         $post = get_post();
-        if (!$post || !$this->is_shop((int)$post->post_author) || false !== strpos($content,'hps-shop-contacts')) return $content;
-        return $content . $this->listing_contacts_markup((int)$post->post_author);
+        $box = $this->build_listing_contacts_html($post);
+        if ('' === $box) {
+            return $content;
+        }
+        $this->contacts_rendered = true;
+        return $content . $box;
     }
 
     public function schedule() {
-        if (!wp_next_scheduled('hps_expiry_check')) wp_schedule_event(time()+3600,'daily','hps_expiry_check');
+        if (!wp_next_scheduled('hps_expiry_check')) {
+            wp_schedule_event(time() + 3600, 'daily', 'hps_expiry_check');
+        }
     }
 
     public function expiry_check() {
-        $users = get_users(array('role'=>'shop','fields'=>array('ID','user_email')));
+        $users = get_users(array('role' => 'shop', 'fields' => array('ID', 'user_email')));
         $today = current_time('Y-m-d');
         foreach ($users as $user) {
             $this->paybox_status($user->ID);
-            $end = $this->meta($user->ID,'expires');
-            if (!$end) continue;
-            $diff = (int)floor((strtotime($end) - strtotime($today)) / DAY_IN_SECONDS);
+            $end = (string) $this->meta($user->ID, 'expires');
+            if (!$end) {
+                continue;
+            }
+            $diff = (int) floor((strtotime($end) - strtotime($today)) / DAY_IN_SECONDS);
             $key = 'hps_expiry_notice_' . $end;
-            if (7 === $diff && !get_user_meta($user->ID,$key,true)) {
-                $subject = $this->t('Термін дії крамниці закінчується через 7 днів','Your shop subscription expires in 7 days');
-                $body = $this->t('Вітаємо! Термін дії вашої крамниці завершується через 7 днів. Продовжіть підписку в кабінеті: ','Hello! Your shop subscription expires in 7 days. Renew it in your account: ') . $this->page_url('shop-account');
-                wp_mail($user->user_email,$subject,$body);
-                update_user_meta($user->ID,$key,1);
+            if (7 === $diff && !get_user_meta($user->ID, $key, true) && is_email($user->user_email)) {
+                $subject = $this->t('Термін дії крамниці закінчується через 7 днів', 'Your shop subscription expires in 7 days');
+                $body = $this->t('Вітаємо! Термін дії вашої крамниці завершується через 7 днів. Продовжіть підписку в кабінеті: ', 'Hello! Your shop subscription expires in 7 days. Renew it in your account: ') . $this->page_url('shop-account');
+                wp_mail($user->user_email, $subject, $body);
+                update_user_meta($user->ID, $key, 1);
             }
         }
     }
 
+    /* ====================================================================== */
+    /* CSV Engine (adapted cleanly from Voice ADD for HivePress)              */
+    /* ====================================================================== */
+
+    private function csv_norm($s) {
+        $s = html_entity_decode((string) $s, ENT_QUOTES, 'UTF-8');
+        $s = str_replace("\xC2\xA0", ' ', $s);
+        $s = function_exists('mb_strtolower') ? mb_strtolower($s, 'UTF-8') : strtolower($s);
+        $s = preg_replace('/[^\p{L}\p{N}\s]+/u', ' ', $s);
+        return trim(preg_replace('/\s+/u', ' ', (string) $s));
+    }
+
+    private function csv_attribute_list() {
+        static $cache = null;
+        if (null !== $cache) {
+            return $cache;
+        }
+        $cache = array();
+        $seen = array();
+
+        if (function_exists('hivepress') && isset(hivepress()->attribute) && method_exists(hivepress()->attribute, 'get_attributes')) {
+            foreach ((array) hivepress()->attribute->get_attributes('listing') as $name => $a) {
+                $slug = sanitize_key($name);
+                $tax = taxonomy_exists('hp_listing_' . $slug) ? 'hp_listing_' . $slug : '';
+                $label = isset($a['label']) && '' !== $a['label'] ? (string) $a['label'] : $slug;
+                $cache[] = array('slug' => $slug, 'label' => $label, 'tax' => $tax, 'meta' => 'hp_' . $slug);
+                $seen[$slug] = true;
+            }
+        }
+        if (!$cache && post_type_exists('hp_listing_attribute')) {
+            $posts = get_posts(array('post_type' => 'hp_listing_attribute', 'post_status' => 'publish', 'numberposts' => 500, 'orderby' => 'menu_order', 'order' => 'ASC'));
+            foreach ($posts as $post) {
+                $base = str_replace('-', '_', sanitize_title(urldecode($post->post_name)));
+                $tname = substr($base, 0, 21);
+                $tax = taxonomy_exists('hp_listing_' . $tname) ? 'hp_listing_' . $tname : '';
+                $slug = $tax ? $tname : substr($base, 0, 29);
+                if (isset($seen[$slug])) {
+                    continue;
+                }
+                $seen[$slug] = true;
+                $cache[] = array('slug' => $slug, 'label' => $post->post_title, 'tax' => $tax, 'meta' => 'hp_' . substr($base, 0, 29));
+            }
+        }
+        if (post_type_exists('hp_listing')) {
+            foreach (get_object_taxonomies('hp_listing', 'objects') as $tax_name => $tax_obj) {
+                if (in_array($tax_name, array('hp_listing_category', 'hp_listing_tag'), true)) {
+                    continue;
+                }
+                if (0 === strpos($tax_name, 'hp_listing_')) {
+                    $slug = substr($tax_name, strlen('hp_listing_'));
+                    if (!isset($seen[$slug])) {
+                        $seen[$slug] = true;
+                        $cache[] = array(
+                            'slug'  => $slug,
+                            'label' => !empty($tax_obj->labels->singular_name) ? $tax_obj->labels->singular_name : $slug,
+                            'tax'   => $tax_name,
+                            'meta'  => 'hp_' . $slug,
+                        );
+                    }
+                }
+            }
+        }
+        return $cache;
+    }
+
+    private function csv_attr_defs() {
+        $out = array();
+        foreach ($this->csv_attribute_list() as $a) {
+            $out[] = array(
+                'key'   => 'attr:' . $a['slug'],
+                'slug'  => $a['slug'],
+                'label' => $a['label'],
+                'tax'   => $a['tax'],
+                'meta'  => $a['meta'],
+            );
+        }
+        return $out;
+    }
+
+    private function csv_attr_by_key($key) {
+        foreach ($this->csv_attr_defs() as $a) {
+            if ($a['key'] === $key) {
+                return $a;
+            }
+        }
+        return null;
+    }
+
+    private function csv_find_sku_attr() {
+        $candidates = array('sku', 'artikul', 'articul', 'article', 'vendor code', 'product code', 'артикул', 'код', 'код товару');
+        foreach ($this->csv_attr_defs() as $a) {
+            $sn = $this->csv_norm($a['slug']);
+            $ln = $this->csv_norm($a['label']);
+            if (in_array($sn, $candidates, true) || in_array($ln, $candidates, true)) {
+                return $a;
+            }
+        }
+        return null;
+    }
+
+    private function csv_columns() {
+        $cols = array();
+        $cols[] = array('ID', '__id');
+        $sku_attr = $this->csv_find_sku_attr();
+        if (!$sku_attr) {
+            $cols[] = array($this->t('Артикул', 'SKU'), '__sku');
+        }
+        $cols[] = array($this->t('Заголовок', 'Title'), 'title');
+        $cols[] = array($this->t('Категорія', 'Category'), 'category');
+        $cols[] = array($this->t('Опис', 'Description'), 'description');
+        $has_price = false;
+        foreach ($this->csv_attr_defs() as $a) {
+            if (in_array($this->csv_norm($a['slug']), array('price', 'cina', 'ціна'), true)) {
+                $has_price = true;
+            }
+            $cols[] = array($this->t('Атрибут ', 'Attribute ') . $a['label'], $a['key']);
+        }
+        if (!$has_price) {
+            $cols[] = array($this->t('Ціна', 'Price'), '__price');
+        }
+        $cols[] = array($this->t('Зображення', 'Images'), '__images');
+        return $cols;
+    }
+
+    private function csv_target_defs() {
+        $sku_attr = $this->csv_find_sku_attr();
+        $sku_key = $sku_attr ? $sku_attr['key'] : '__sku';
+        $out = array();
+        $out[] = array(
+            'key'     => '__id',
+            'label'   => $this->t('ID оголошення (для оновлення за ID)', 'Listing ID (for ID update)'),
+            'aliases' => array('id', 'listing id', 'post id', 'айді', 'ід'),
+        );
+        $out[] = array(
+            'key'     => $sku_key,
+            'label'   => $sku_attr ? ($this->t('Атрибут ', 'Attribute ') . $sku_attr['label'] . ' (SKU)') : $this->t('Артикул (SKU)', 'SKU'),
+            'aliases' => array('sku', 'артикул', 'artikul', 'articul', 'article', 'vendor code', 'product code', 'код', 'код товару'),
+        );
+        $out[] = array(
+            'key'     => 'title',
+            'label'   => $this->t('Заголовок', 'Title'),
+            'aliases' => array('заголовок', 'title', 'назва', 'name', 'название', 'заголовок оголошення'),
+        );
+        $out[] = array(
+            'key'     => 'category',
+            'label'   => $this->t('Категорія', 'Category'),
+            'aliases' => array('категорія', 'category', 'категорії', 'categories', 'категория'),
+        );
+        $out[] = array(
+            'key'     => 'description',
+            'label'   => $this->t('Опис', 'Description'),
+            'aliases' => array('опис', 'description', 'описание', 'content', 'текст'),
+        );
+        $has_price = false;
+        foreach ($this->csv_attr_defs() as $a) {
+            if ($sku_attr && $a['key'] === $sku_attr['key']) {
+                continue;
+            }
+            if (in_array($this->csv_norm($a['slug']), array('price', 'cina', 'ціна'), true)) {
+                $has_price = true;
+            }
+            $out[] = array(
+                'key'     => $a['key'],
+                'label'   => $this->t('Атрибут ', 'Attribute ') . $a['label'],
+                'aliases' => array_values(array_unique(array_filter(array(
+                    'Атрибут ' . $a['label'],
+                    'Attribute ' . $a['label'],
+                    $a['label'],
+                    $a['slug'],
+                )))),
+            );
+        }
+        if (!$has_price) {
+            $out[] = array(
+                'key'     => '__price',
+                'label'   => $this->t('Ціна (hp_price)', 'Price (hp_price)'),
+                'aliases' => array('ціна', 'price', 'цена', 'вартість', 'стоимость'),
+            );
+        }
+        $out[] = array(
+            'key'     => '__images',
+            'label'   => $this->t('Зображення / Фото (URL)', 'Images / Photos (URL)'),
+            'aliases' => array('зображення', 'images', 'image', 'фото', 'картинки', 'pictures', 'img', 'фотографії', 'photo', 'photos', 'image url', 'image urls'),
+        );
+        return $out;
+    }
+
+    private function csv_term_ids($names, $taxonomy) {
+        if (!taxonomy_exists($taxonomy)) {
+            return array();
+        }
+        $out = array();
+        foreach ((array) $names as $name) {
+            $name = sanitize_text_field(trim((string) $name));
+            if ('' === $name) {
+                continue;
+            }
+            $term = get_term_by('name', $name, $taxonomy);
+            if ($term && !is_wp_error($term)) {
+                $out[] = (int) $term->term_id;
+                continue;
+            }
+            $created = wp_insert_term($name, $taxonomy);
+            if (!is_wp_error($created) && !empty($created['term_id'])) {
+                $out[] = (int) $created['term_id'];
+            }
+        }
+        return array_values(array_unique(array_filter($out)));
+    }
+
+    private function csv_term_path($path, $taxonomy) {
+        if (!taxonomy_exists($taxonomy)) {
+            return 0;
+        }
+        $parts = array_values(array_filter(array_map('trim', preg_split('/\s*[>\/]+\s*/u', (string) $path))));
+        if (!$parts) {
+            return 0;
+        }
+        $parent = 0;
+        foreach ($parts as $seg) {
+            $seg = sanitize_text_field($seg);
+            if ('' === $seg) {
+                continue;
+            }
+            $existing = get_terms(array(
+                'taxonomy'   => $taxonomy,
+                'hide_empty' => false,
+                'name'       => $seg,
+                'parent'     => $parent,
+                'number'     => 1,
+            ));
+            if (!is_wp_error($existing) && !empty($existing[0])) {
+                $parent = (int) $existing[0]->term_id;
+                continue;
+            }
+            $created = wp_insert_term($seg, $taxonomy, array('parent' => $parent));
+            if (is_wp_error($created) || empty($created['term_id'])) {
+                break;
+            }
+            $parent = (int) $created['term_id'];
+        }
+        return $parent;
+    }
+
+    private function csv_term_names($pid, $tax) {
+        if (!$tax || !taxonomy_exists($tax)) {
+            return '';
+        }
+        $terms = wp_get_object_terms($pid, $tax, array('fields' => 'names'));
+        if (is_wp_error($terms) || !is_array($terms)) {
+            return '';
+        }
+        return implode(', ', $terms);
+    }
+
+    private function csv_listing_images($pid) {
+        $urls = array();
+        if (has_post_thumbnail($pid)) {
+            $u = get_the_post_thumbnail_url($pid, 'full');
+            if ($u) {
+                $urls[] = $u;
+            }
+        }
+        $hp_imgs = get_post_meta($pid, 'hp_images', true);
+        if (is_array($hp_imgs)) {
+            foreach ($hp_imgs as $aid) {
+                $u = wp_get_attachment_url((int) $aid);
+                if ($u) {
+                    $urls[] = $u;
+                }
+            }
+        }
+        $children = get_posts(array(
+            'post_type'      => 'attachment',
+            'post_mime_type' => 'image',
+            'post_parent'    => $pid,
+            'post_status'    => 'inherit',
+            'numberposts'    => 15,
+            'orderby'        => 'meta_value_num menu_order ID',
+            'meta_key'       => 'hp_sort_order',
+            'order'          => 'ASC',
+        ));
+        if (is_array($children)) {
+            foreach ($children as $att) {
+                $u = wp_get_attachment_url($att->ID);
+                if ($u) {
+                    $urls[] = $u;
+                }
+            }
+        }
+        return array_values(array_unique(array_filter($urls)));
+    }
+
+    private function csv_get_sku($pid) {
+        $sku_attr = $this->csv_find_sku_attr();
+        if ($sku_attr) {
+            $v = $sku_attr['tax'] ? $this->csv_term_names($pid, $sku_attr['tax']) : (string) get_post_meta($pid, $sku_attr['meta'], true);
+            if ('' !== trim($v)) {
+                return trim($v);
+            }
+        }
+        foreach (array('hp_sku', '_sku', 'hp_artikul', 'hp_articul', 'hp_article', 'sku') as $mk) {
+            $v = trim((string) get_post_meta($pid, $mk, true));
+            if ('' !== $v) {
+                return $v;
+            }
+        }
+        return '';
+    }
+
+    private function csv_save_sku($pid, $sku) {
+        $sku = sanitize_text_field(trim((string) $sku));
+        if ('' === $sku) {
+            return;
+        }
+        $sku_attr = $this->csv_find_sku_attr();
+        if ($sku_attr) {
+            if ($sku_attr['tax']) {
+                $tids = $this->csv_term_ids(array($sku), $sku_attr['tax']);
+                if ($tids) {
+                    wp_set_object_terms($pid, $tids, $sku_attr['tax']);
+                }
+            } else {
+                update_post_meta($pid, $sku_attr['meta'], $sku);
+            }
+        } else {
+            update_post_meta($pid, 'hp_sku', $sku);
+        }
+    }
+
+    private function csv_find_own_listing_by_sku($sku, $uid) {
+        $sku = sanitize_text_field(trim((string) $sku));
+        if ('' === $sku || !$uid || !post_type_exists('hp_listing')) {
+            return 0;
+        }
+        $statuses = array('publish', 'draft', 'pending', 'private');
+        $sku_attr = $this->csv_find_sku_attr();
+        if ($sku_attr && !empty($sku_attr['tax']) && taxonomy_exists($sku_attr['tax'])) {
+            $ids = get_posts(array(
+                'post_type'        => 'hp_listing',
+                'post_status'      => $statuses,
+                'author'           => (int) $uid,
+                'posts_per_page'   => 1,
+                'fields'           => 'ids',
+                'suppress_filters' => true,
+                'no_found_rows'    => true,
+                'tax_query'        => array(array('taxonomy' => $sku_attr['tax'], 'field' => 'name', 'terms' => $sku)),
+            ));
+            if (!empty($ids)) {
+                return (int) $ids[0];
+            }
+        }
+        $keys = array('hp_sku', '_sku', 'hp_artikul', 'hp_articul', 'hp_article', 'sku');
+        if ($sku_attr && !empty($sku_attr['meta'])) {
+            array_unshift($keys, $sku_attr['meta']);
+            $keys = array_values(array_unique($keys));
+        }
+        $mq = array('relation' => 'OR');
+        foreach ($keys as $mk) {
+            $mq[] = array('key' => $mk, 'value' => $sku, 'compare' => '=');
+        }
+        $ids = get_posts(array(
+            'post_type'        => 'hp_listing',
+            'post_status'      => $statuses,
+            'author'           => (int) $uid,
+            'posts_per_page'   => 1,
+            'fields'           => 'ids',
+            'suppress_filters' => true,
+            'no_found_rows'    => true,
+            'meta_query'       => $mq,
+        ));
+        return !empty($ids) ? (int) $ids[0] : 0;
+    }
+
+    private function csv_extract_sku(array $d) {
+        if (!empty($d['__sku'])) {
+            return trim((string) $d['__sku']);
+        }
+        $sku_attr = $this->csv_find_sku_attr();
+        if ($sku_attr && !empty($d[$sku_attr['key']])) {
+            return trim((string) $d[$sku_attr['key']]);
+        }
+        foreach ($d as $k => $v) {
+            if (0 === strpos($k, 'attr:') && '' !== trim((string) $v) && preg_match('/(sku|artik|artic|артикул)/iu', $k)) {
+                return trim((string) $v);
+            }
+        }
+        return '';
+    }
+
+    private function csv_example_rows($cols) {
+        $ex = array(
+            '__id'        => '',
+            '__sku'       => 'BM-1001',
+            'title'       => $this->t('Кобзар — Тарас Шевченко', 'Kobzar — Taras Shevchenko'),
+            'category'    => $this->t('Книги > Художня література', 'Books > Fiction'),
+            'description' => $this->t('Стан відмінний, тверда обкладинка, 2023 рік.', 'Excellent condition, hardcover, 2023.'),
+            '__price'     => '350',
+            '__images'    => 'https://example.com/book-cover.jpg',
+        );
+        $sku_attr = $this->csv_find_sku_attr();
+        if ($sku_attr) {
+            $ex[$sku_attr['key']] = 'BM-1001';
+        }
+        foreach ($this->csv_attr_defs() as $a) {
+            if (in_array($this->csv_norm($a['slug']), array('price', 'cina', 'ціна'), true)) {
+                $ex[$a['key']] = '350';
+            }
+        }
+        $row = array();
+        foreach ($cols as $c) {
+            $row[] = isset($ex[$c[1]]) ? $ex[$c[1]] : '';
+        }
+        return array($row);
+    }
+
+    private function csv_count_own_listings($uid) {
+        global $wpdb;
+        if (!post_type_exists('hp_listing')) {
+            return 0;
+        }
+        return (int) $wpdb->get_var(
+            $wpdb->prepare(
+                "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'hp_listing' AND post_author = %d AND post_status IN ('publish','draft','pending')",
+                (int) $uid
+            )
+        );
+    }
+
+    private function csv_export_own_rows($uid, $cols, $limit = -1, $offset = 0) {
+        if (!post_type_exists('hp_listing')) {
+            return array();
+        }
+        $attrs = $this->csv_attr_defs();
+        $posts = get_posts(array(
+            'post_type'        => 'hp_listing',
+            'post_status'      => array('publish', 'draft', 'pending'),
+            'author'           => (int) $uid,
+            'posts_per_page'   => (int) $limit,
+            'offset'           => max(0, (int) $offset),
+            'orderby'          => 'ID',
+            'order'            => 'DESC',
+            'no_found_rows'    => true,
+            'suppress_filters' => true,
+        ));
+        $rows = array();
+        foreach ($posts as $post) {
+            $vals = array(
+                '__id'        => (string) $post->ID,
+                '__sku'       => $this->csv_get_sku($post->ID),
+                'title'       => $post->post_title,
+                'category'    => $this->csv_term_names($post->ID, 'hp_listing_category'),
+                'description' => $post->post_content,
+                '__price'     => (string) get_post_meta($post->ID, 'hp_price', true),
+                '__images'    => implode(', ', $this->csv_listing_images($post->ID)),
+            );
+            foreach ($attrs as $a) {
+                $vals[$a['key']] = $a['tax'] ? $this->csv_term_names($post->ID, $a['tax']) : (string) get_post_meta($post->ID, $a['meta'], true);
+            }
+            $row = array();
+            foreach ($cols as $c) {
+                $v = isset($vals[$c[1]]) ? (string) $vals[$c[1]] : '';
+                if ('' !== $v && preg_match('/^[=+\-@]/', $v)) {
+                    $v = "'" . $v;
+                }
+                $row[] = $v;
+            }
+            $rows[] = $row;
+        }
+        return $rows;
+    }
+
+    public function ajax_csv_export() {
+        if (!is_user_logged_in() || !$this->is_shop() || !check_ajax_referer('hps_csv_nonce', 'nonce', false)) {
+            wp_die('Forbidden', 403);
+        }
+        $uid = get_current_user_id();
+        $sep = (isset($_GET['sep']) && 'comma' === $_GET['sep']) ? ',' : ';';
+        $tpl = !empty($_GET['tpl']);
+        $cols = $this->csv_columns();
+
+        while (ob_get_level() > 0) {
+            @ob_end_clean();
+        }
+        nocache_headers();
+        header('Content-Type: text/csv; charset=utf-8');
+        header('Content-Disposition: attachment; filename="shop-' . ($tpl ? 'sample' : 'export') . '-' . gmdate('Y-m-d') . '.csv"');
+        $out = fopen('php://output', 'w');
+        fwrite($out, "\xEF\xBB\xBF");
+        fputcsv($out, array_map(function ($c) { return $c[0]; }, $cols), $sep);
+        foreach ($tpl ? $this->csv_example_rows($cols) : $this->csv_export_own_rows($uid, $cols, -1, 0) as $r) {
+            fputcsv($out, $r, $sep);
+        }
+        fclose($out);
+        exit;
+    }
+
+    public function ajax_csv_export_batch() {
+        if (!is_user_logged_in() || !$this->is_shop() || !check_ajax_referer('hps_csv_nonce', 'nonce', false)) {
+            wp_send_json_error('Forbidden', 403);
+        }
+        $uid = get_current_user_id();
+        $offset = isset($_POST['offset']) ? absint($_POST['offset']) : 0;
+        $limit = isset($_POST['limit']) ? min(500, max(10, absint($_POST['limit']))) : 200;
+        $cols = $this->csv_columns();
+        $total = $this->csv_count_own_listings($uid);
+        $rows = $this->csv_export_own_rows($uid, $cols, $limit, $offset);
+        $cnt = count($rows);
+        $next = $offset + $cnt;
+
+        wp_send_json_success(array(
+            'headers'     => 0 === $offset ? array_map(function ($c) { return $c[0]; }, $cols) : array(),
+            'rows'        => $rows,
+            'total'       => $total,
+            'count'       => $cnt,
+            'next_offset' => $next,
+            'has_more'    => $cnt === $limit && $next < $total,
+        ));
+    }
+
+    private function csv_apply_fields($pid, array $d) {
+        if (!empty($d['category']) && taxonomy_exists('hp_listing_category')) {
+            $tids = array();
+            foreach (array_filter(array_map('trim', explode(',', (string) $d['category']))) as $path) {
+                $t = $this->csv_term_path($path, 'hp_listing_category');
+                if ($t) {
+                    $tids[] = $t;
+                }
+            }
+            if ($tids) {
+                wp_set_object_terms($pid, $tids, 'hp_listing_category');
+            }
+        }
+        if (!empty($d['__sku'])) {
+            $this->csv_save_sku($pid, $d['__sku']);
+        }
+        if (isset($d['__price']) && '' !== trim((string) $d['__price'])) {
+            $price_clean = preg_replace('/[^0-9.,]/', '', str_replace(',', '.', (string) $d['__price']));
+            if ('' !== $price_clean) {
+                update_post_meta($pid, 'hp_price', (float) $price_clean);
+            }
+        }
+        foreach ($d as $k => $v) {
+            if (0 !== strpos($k, 'attr:')) {
+                continue;
+            }
+            $a = $this->csv_attr_by_key($k);
+            if (!$a) {
+                continue;
+            }
+            if ($a['tax']) {
+                $names = array_filter(array_map('trim', preg_split('/[,;]+/u', (string) $v)));
+                $tids = $this->csv_term_ids($names, $a['tax']);
+                if ($tids) {
+                    wp_set_object_terms($pid, $tids, $a['tax']);
+                }
+            } else {
+                update_post_meta($pid, $a['meta'], sanitize_text_field((string) $v));
+            }
+        }
+    }
+
+    private function csv_sideload_images($pid, array $urls, array &$warnings) {
+        require_once ABSPATH . 'wp-admin/includes/file.php';
+        require_once ABSPATH . 'wp-admin/includes/media.php';
+        require_once ABSPATH . 'wp-admin/includes/image.php';
+        $ids = array();
+        foreach (array_slice($urls, 0, 8) as $ref) {
+            $ref = trim((string) $ref, " \t\n\r\0\x0B\"'");
+            if ('' === $ref) {
+                continue;
+            }
+            if (ctype_digit($ref)) {
+                $att = get_post(absint($ref));
+                if ($att && 'attachment' === $att->post_type && ((int) $att->post_author === get_current_user_id() || (int) $att->post_parent === $pid)) {
+                    $ids[] = (int) $att->ID;
+                    continue;
+                }
+            }
+            if (!preg_match('#^https?://#i', $ref)) {
+                $warnings[] = $this->t('Пропущено некоректне посилання на фото: ', 'Skipped invalid image reference: ') . $ref;
+                continue;
+            }
+            $url = esc_url_raw($ref);
+            $aid = $url ? media_sideload_image($url, $pid, null, 'id') : new WP_Error('bad_url', 'Invalid URL');
+            if (!is_wp_error($aid) && $aid) {
+                $ids[] = (int) $aid;
+            } else {
+                $warnings[] = $this->t('Не вдалося завантажити фото: ', 'Could not download image: ') . $ref;
+            }
+        }
+        $ids = array_values(array_unique(array_filter(array_map('absint', $ids))));
+        if ($ids) {
+            set_post_thumbnail($pid, $ids[0]);
+            update_post_meta($pid, 'hp_images', $ids);
+            foreach ($ids as $i => $aid) {
+                update_post_meta($aid, 'hp_parent_model', 'listing');
+                update_post_meta($aid, 'hp_parent_field', 'images');
+                update_post_meta($aid, 'hp_sort_order', $i);
+            }
+            clean_post_cache($pid);
+        }
+    }
+
+    public function ajax_csv_import_batch() {
+        if (!is_user_logged_in() || !$this->is_shop() || !check_ajax_referer('hps_csv_nonce', 'nonce', false)) {
+            wp_send_json_error('Forbidden', 403);
+        }
+        if (!post_type_exists('hp_listing')) {
+            wp_send_json_error($this->t('Плагін HivePress не активний.', 'HivePress is not active.'));
+        }
+        $uid = get_current_user_id();
+        $vendor_id = $this->find_vendor_post_id($uid);
+        $raw_rows = isset($_POST['rows']) ? wp_unslash($_POST['rows']) : '[]';
+        $rows_in = is_string($raw_rows) ? json_decode($raw_rows, true) : array();
+        if (!is_array($rows_in)) {
+            wp_send_json_error($this->t('Некоректний формат пакету CSV.', 'Invalid CSV batch payload.'));
+        }
+        $mode = isset($_POST['mode']) ? sanitize_key(wp_unslash($_POST['mode'])) : 'create';
+        if (!in_array($mode, array('create', 'id', 'sku'), true)) {
+            $mode = 'create';
+        }
+        $create_missing = !isset($_POST['create_missing']) || '0' !== (string) wp_unslash($_POST['create_missing']);
+        $row_offset = isset($_POST['row_offset']) ? absint($_POST['row_offset']) : 0;
+
+        $created = 0;
+        $updated = 0;
+        $skipped = 0;
+        $failed = 0;
+        $warnings = array();
+        $errors = array();
+
+        if (function_exists('wp_defer_term_counting')) {
+            wp_defer_term_counting(true);
+        }
+
+        try {
+            foreach ($rows_in as $idx => $raw_row) {
+                if (!is_array($raw_row)) {
+                    continue;
+                }
+                $row_num = $row_offset + $idx + 1;
+                $data = array();
+                $urls = array();
+                foreach ($raw_row as $k => $val) {
+                    $k = (string) $k;
+                    $v = trim((string) $val);
+                    if ('' === $k || '' === $v) {
+                        continue;
+                    }
+                    if ('__images' === $k) {
+                        $parts = array_filter(array_map('trim', preg_split('/[\r\n,;|]+/u', $v)));
+                        $urls = array_merge($urls, $parts);
+                    } else {
+                        $data[$k] = $v;
+                    }
+                }
+                if (empty($data) && empty($urls)) {
+                    continue;
+                }
+
+                // Strict author isolation: only match & update posts owned by $uid.
+                $target_id = 0;
+                if ('id' === $mode && !empty($data['__id'])) {
+                    $cand = get_post(absint($data['__id']));
+                    if ($cand && 'hp_listing' === $cand->post_type && 'trash' !== $cand->post_status && (int) $cand->post_author === $uid) {
+                        $target_id = (int) $cand->ID;
+                    }
+                } elseif ('sku' === $mode) {
+                    $sku_val = $this->csv_extract_sku($data);
+                    if ('' !== $sku_val) {
+                        $target_id = $this->csv_find_own_listing_by_sku($sku_val, $uid);
+                    }
+                }
+
+                if ($target_id > 0) {
+                    $upd = array('ID' => $target_id);
+                    $need = false;
+                    if (!empty($data['title'])) {
+                        $upd['post_title'] = sanitize_text_field($data['title']);
+                        $need = true;
+                    }
+                    if (isset($data['description']) && '' !== $data['description']) {
+                        $upd['post_content'] = wp_kses_post($data['description']);
+                        $need = true;
+                    }
+                    if ($need) {
+                        $res = wp_update_post($upd, true);
+                        if (is_wp_error($res)) {
+                            $failed++;
+                            if (count($errors) < 20) {
+                                $errors[] = '#' . $row_num . ': ' . $res->get_error_message();
+                            }
+                            continue;
+                        }
+                    }
+                    $this->csv_apply_fields($target_id, $data);
+                    if ($urls) {
+                        $this->csv_sideload_images($target_id, $urls, $warnings);
+                    }
+                    $updated++;
+                    continue;
+                }
+
+                if ('create' !== $mode && !$create_missing) {
+                    $skipped++;
+                    continue;
+                }
+
+                if (empty($data['title'])) {
+                    $failed++;
+                    if (count($errors) < 20) {
+                        $errors[] = '#' . $row_num . ': ' . $this->t('Відсутній заголовок оголошення', 'Missing listing title');
+                    }
+                    continue;
+                }
+
+                $insert = array(
+                    'post_type'    => 'hp_listing',
+                    'post_title'   => sanitize_text_field($data['title']),
+                    'post_content' => isset($data['description']) ? wp_kses_post($data['description']) : '',
+                    'post_status'  => 'publish',
+                    'post_author'  => $uid,
+                );
+                if ($vendor_id > 0) {
+                    $insert['post_parent'] = $vendor_id;
+                }
+                $pid = wp_insert_post($insert, true);
+                if (is_wp_error($pid) || !$pid) {
+                    $failed++;
+                    if (count($errors) < 20) {
+                        $errors[] = '#' . $row_num . ': ' . (is_wp_error($pid) ? $pid->get_error_message() : $this->t('Помилка створення оголошення', 'Failed to create listing'));
+                    }
+                    continue;
+                }
+                $this->csv_apply_fields($pid, $data);
+                if ($urls) {
+                    $this->csv_sideload_images($pid, $urls, $warnings);
+                }
+                $created++;
+            }
+        } finally {
+            if (function_exists('wp_defer_term_counting')) {
+                wp_defer_term_counting(false);
+            }
+        }
+
+        wp_send_json_success(array(
+            'created'  => $created,
+            'updated'  => $updated,
+            'skipped'  => $skipped,
+            'failed'   => $failed,
+            'warnings' => array_slice($warnings, 0, 20),
+            'errors'   => array_slice($errors, 0, 20),
+        ));
+    }
+
+    /* ====================================================================== */
+    /* Admin Menu, Pending Applicants, Settings & User Profile                */
+    /* ====================================================================== */
+
     public function admin_menu() {
-        add_menu_page('HivePress Shops v' . HPS_VERSION,$this->t('Крамниці','Shops'),'manage_options','hps-shops',array($this,'admin_page'),'dashicons-store',58);
-        add_submenu_page('hps-shops',$this->t('Оплати та налаштування','Payments & settings') . ' v' . HPS_VERSION,$this->t('Оплати та налаштування','Payments & settings') . ' v' . HPS_VERSION,'manage_options','hps-settings',array($this,'settings_page'));
+        add_menu_page(
+            'HivePress Shops v' . HPS_VERSION,
+            $this->t('Крамниці', 'Shops') . ' v' . HPS_VERSION,
+            'manage_options',
+            'hps-shops',
+            array($this, 'admin_page'),
+            'dashicons-store',
+            58
+        );
+        add_submenu_page(
+            'hps-shops',
+            $this->t('Оплати та налаштування', 'Payments & settings') . ' v' . HPS_VERSION,
+            $this->t('Налаштування', 'Settings') . ' v' . HPS_VERSION,
+            'manage_options',
+            'hps-settings',
+            array($this, 'settings_page')
+        );
+    }
+
+    public function plugin_links($links) {
+        $url = admin_url('admin.php?page=hps-shops');
+        array_unshift($links, '<a href="' . esc_url($url) . '">' . esc_html($this->t('Крамниці та заявки', 'Shops & applications')) . '</a>');
+        return $links;
     }
 
     public function admin_page() {
-        if (!$this->can_manage()) return;
+        if (!$this->can_manage()) {
+            return;
+        }
         $shop_id = absint($_GET['shop_id'] ?? 0);
         if ($shop_id) {
             $user = get_userdata($shop_id);
             if (!$user || !$this->is_shop($shop_id)) {
-                echo '<div class="wrap"><h1>' . esc_html($this->t('Крамницю не знайдено','Shop not found')) . '</h1><p><a href="' . esc_url(admin_url('admin.php?page=hps-shops')) . '">' . esc_html($this->t('← До переліку крамниць','← Back to shops')) . '</a></p></div>';
+                echo '<div class="wrap"><h1>' . esc_html($this->t('Крамницю не знайдено', 'Shop not found')) . ' <span style="font-size:13px;color:#646970;font-weight:400">v' . esc_html(HPS_VERSION) . '</span></h1><p><a href="' . esc_url(admin_url('admin.php?page=hps-shops')) . '">' . esc_html($this->t('← До переліку крамниць', '← Back to shops')) . '</a></p></div>';
                 return;
             }
-            $history = get_user_meta($shop_id,'hps_payments',true);
-            if (!is_array($history)) $history = array();
+            $history = get_user_meta($shop_id, 'hps_payments', true);
+            if (!is_array($history)) {
+                $history = array();
+            }
             $this->paybox_status($shop_id);
-            echo '<div class="wrap"><h1>' . esc_html($this->meta($shop_id,'name',$user->display_name)) . ' <span style="font-size:13px;color:#646970;font-weight:400">v' . esc_html(HPS_VERSION) . '</span></h1><p><a href="' . esc_url(admin_url('admin.php?page=hps-shops')) . '">' . esc_html($this->t('← До переліку крамниць','← Back to shops')) . '</a></p>';
-            echo '<div class="card" style="max-width:900px"><h2>' . esc_html($this->t('Дані крамниці','Shop details')) . '</h2><table class="widefat striped"><tbody>';
-            $rows = array($this->t('Власник','Owner')=>$user->display_name,'Email'=>$user->user_email,$this->t('Телефон','Phone')=>$this->meta($shop_id,'phone','—'),$this->t('Сайт','Website')=>$this->meta($shop_id,'site','—'),$this->t('Адреса','Address')=>$this->meta($shop_id,'address','—'),$this->t('Статус заявки','Application status')=>$this->meta($shop_id,'application_status','—'),$this->t('Доступ діє до','Access expires')=>$this->meta($shop_id,'expires','—'),$this->t('Кількість оголошень','Listings')=>(string)$this->listings_count($shop_id));
-            foreach ($rows as $label=>$value) echo '<tr><th style="width:220px">' . esc_html($label) . '</th><td>' . esc_html((string)$value) . '</td></tr>';
-            echo '</tbody></table><p><a class="button" href="' . esc_url(get_edit_user_link($shop_id)) . '">' . esc_html($this->t('Редагувати дані власника','Edit owner profile')) . '</a> <a class="button" href="' . esc_url($this->listings_url($shop_id)) . '" target="_blank" rel="noopener">' . esc_html($this->t('Переглянути оголошення','View listings')) . '</a></p></div>';
-            echo '<h2>' . esc_html($this->t('Історія оплат','Payment history')) . '</h2>';
+            echo '<div class="wrap"><h1>' . esc_html($this->meta($shop_id, 'name', $user->display_name)) . ' <span style="font-size:13px;color:#646970;font-weight:400">v' . esc_html(HPS_VERSION) . '</span></h1><p><a href="' . esc_url(admin_url('admin.php?page=hps-shops')) . '">' . esc_html($this->t('← До переліку крамниць', '← Back to shops')) . '</a></p>';
+            echo '<div class="card" style="max-width:900px"><h2>' . esc_html($this->t('Дані крамниці', 'Shop details')) . '</h2><table class="widefat striped"><tbody>';
+            $rows = array(
+                $this->t('Власник', 'Owner')               => $user->display_name,
+                'Email'                                    => $this->meta($shop_id, 'email', $user->user_email),
+                $this->t('Телефон', 'Phone')               => $this->meta($shop_id, 'phone', '—'),
+                $this->t('Сайт', 'Website')                => $this->meta($shop_id, 'site', '—'),
+                $this->t('Адреса', 'Address')              => $this->meta($shop_id, 'address', '—'),
+                $this->t('Опис', 'Description')            => $this->meta($shop_id, 'description', '—'),
+                $this->t('Статус заявки', 'Application')   => $this->meta($shop_id, 'application_status', '—'),
+                $this->t('Доступ діє до', 'Access expires') => $this->meta($shop_id, 'expires', '—'),
+                $this->t('Оголошень', 'Listings')          => (string) $this->listings_count($shop_id),
+            );
+            foreach ($rows as $label => $value) {
+                echo '<tr><th style="width:220px">' . esc_html($label) . '</th><td>' . esc_html((string) $value) . '</td></tr>';
+            }
+            echo '</tbody></table><p style="margin-top:12px"><a class="button button-primary" href="' . esc_url(get_edit_user_link($shop_id)) . '">' . esc_html($this->t('Редагувати профіль / роль / термін', 'Edit user / role / expiry')) . '</a> <a class="button" href="' . esc_url($this->listings_url($shop_id)) . '" target="_blank" rel="noopener">' . esc_html($this->t('Переглянути оголошення', 'View listings')) . '</a></p></div>';
+            echo '<h2>' . esc_html($this->t('Історія оплат', 'Payment history')) . '</h2>';
             if ($history) {
-                echo '<table class="widefat striped" style="max-width:1100px"><thead><tr><th>' . esc_html($this->t('Сума','Amount')) . '</th><th>' . esc_html($this->t('Дата оплати','Payment date')) . '</th><th>' . esc_html($this->t('Спосіб оплати','Payment method')) . '</th><th>' . esc_html($this->t('Період до','Paid until')) . '</th><th>Ref</th></tr></thead><tbody>';
-                foreach (array_reverse($history) as $p) echo '<tr><td>' . esc_html($p['amount'] ?? '—') . '</td><td>' . esc_html($p['date'] ?? '—') . '</td><td>' . esc_html($this->method_label($p['method'] ?? '')) . '</td><td>' . esc_html($p['until'] ?? '—') . '</td><td>' . esc_html($p['source_key'] ?? '—') . '</td></tr>';
+                echo '<table class="widefat striped" style="max-width:1100px"><thead><tr><th>' . esc_html($this->t('Сума', 'Amount')) . '</th><th>' . esc_html($this->t('Дата оплати', 'Payment date')) . '</th><th>' . esc_html($this->t('Спосіб оплати', 'Payment method')) . '</th><th>' . esc_html($this->t('Період до', 'Paid until')) . '</th><th>Ref</th></tr></thead><tbody>';
+                foreach (array_reverse($history) as $p) {
+                    echo '<tr><td>' . esc_html($p['amount'] ?? '—') . '</td><td>' . esc_html($p['date'] ?? '—') . '</td><td>' . esc_html($this->method_label($p['method'] ?? '')) . '</td><td>' . esc_html($p['until'] ?? '—') . '</td><td>' . esc_html($p['source_key'] ?? '—') . '</td></tr>';
+                }
                 echo '</tbody></table>';
-            } else echo '<p>' . esc_html($this->t('Оплат ще не зафіксовано.','No payments recorded yet.')) . '</p>';
+            } else {
+                echo '<p>' . esc_html($this->t('Оплат ще не зафіксовано.', 'No payments recorded yet.')) . '</p>';
+            }
             echo '</div>';
             return;
         }
-        $users = get_users(array('role'=>'shop','number'=>-1,'orderby'=>'display_name','order'=>'ASC'));
-        echo '<div class="wrap"><h1>' . esc_html($this->t('Крамниці','Shops')) . ' <span style="font-size:13px;color:#646970;font-weight:400">v' . esc_html(HPS_VERSION) . '</span></h1><p>' . esc_html($this->t('Натисніть назву крамниці, щоб переглянути картку та історію оплат.','Select a shop name to view its details and payment history.')) . '</p>';
-        echo '<table class="widefat striped"><thead><tr><th>' . esc_html($this->t('Крамниця','Shop')) . '</th><th>' . esc_html($this->t('Власник','Owner')) . '</th><th>Email</th><th>' . esc_html($this->t('Остання оплата','Latest payment')) . '</th><th>' . esc_html($this->t('Діє до','Expires')) . '</th><th>' . esc_html($this->t('Оголошення','Listings')) . '</th></tr></thead><tbody>';
-        foreach ($users as $user) {
-            $history = get_user_meta($user->ID,'hps_payments',true);
-            $last = is_array($history) && $history ? end($history) : array();
-            $detail = add_query_arg(array('page'=>'hps-shops','shop_id'=>$user->ID),admin_url('admin.php'));
-            echo '<tr><td><strong><a href="' . esc_url($detail) . '">' . esc_html($this->meta($user->ID,'name',$user->display_name)) . '</a></strong></td><td>' . esc_html($user->display_name) . '</td><td>' . esc_html($user->user_email) . '</td><td>' . esc_html($last['amount'] ?? '—') . '</td><td>' . esc_html($this->meta($user->ID,'expires','—')) . '</td><td>' . (int)$this->listings_count($user->ID) . '</td></tr>';
+
+        // Pending applications section
+        $pending = get_users(array(
+            'meta_key'   => 'hps_application_status',
+            'meta_value' => 'pending',
+            'number'     => 100,
+        ));
+        $pending = array_values(array_filter($pending, function ($u) {
+            return !$this->is_shop($u->ID);
+        }));
+
+        echo '<div class="wrap"><h1>HivePress Shops <span style="font-size:13px;color:#646970;font-weight:400">v' . esc_html(HPS_VERSION) . '</span></h1>';
+
+        if ($pending) {
+            echo '<h2>' . esc_html($this->t('Заявки на статус «Крамниця» (очікують перевірки)', 'Pending Shop applications')) . '</h2>';
+            echo '<table class="widefat striped" style="margin-bottom:24px"><thead><tr><th>' . esc_html($this->t('Назва магазину', 'Shop name')) . '</th><th>' . esc_html($this->t('Користувач', 'User')) . '</th><th>' . esc_html($this->t('Контакти', 'Contacts')) . '</th><th>' . esc_html($this->t('Дата заявки', 'Applied at')) . '</th><th></th></tr></thead><tbody>';
+            foreach ($pending as $app_user) {
+                echo '<tr>';
+                echo '<td><strong>' . esc_html($this->meta($app_user->ID, 'name', $app_user->display_name)) . '</strong></td>';
+                echo '<td>' . esc_html($app_user->user_login) . ' (' . esc_html($app_user->user_email) . ')</td>';
+                echo '<td>' . esc_html($this->meta($app_user->ID, 'phone', '—')) . '<br>' . esc_html($this->meta($app_user->ID, 'email', $app_user->user_email)) . '</td>';
+                echo '<td>' . esc_html($this->meta($app_user->ID, 'applied_at', '—')) . '</td>';
+                echo '<td><a class="button button-primary" href="' . esc_url(get_edit_user_link($app_user->ID)) . '">' . esc_html($this->t('Перевірити та призначити роль', 'Review & assign role')) . '</a></td>';
+                echo '</tr>';
+            }
+            echo '</tbody></table>';
         }
-        if (!$users) echo '<tr><td colspan="6">' . esc_html($this->t('Крамниць поки немає.','No shops yet.')) . '</td></tr>';
+
+        $users = get_users(array('role' => 'shop', 'number' => -1, 'orderby' => 'display_name', 'order' => 'ASC'));
+        echo '<h2>' . esc_html($this->t('Активні та зареєстровані крамниці', 'Shops')) . '</h2>';
+        echo '<p>' . esc_html($this->t('Натисніть назву крамниці, щоб переглянути картку та історію оплат, або відкрийте профіль користувача для зміни ролі й терміну дії.', 'Select a shop name to inspect details and payment history, or edit the user profile to adjust role and expiry.')) . '</p>';
+        echo '<table class="widefat striped"><thead><tr><th>' . esc_html($this->t('Крамниця', 'Shop')) . '</th><th>' . esc_html($this->t('Власник', 'Owner')) . '</th><th>Email</th><th>' . esc_html($this->t('Остання оплата', 'Latest payment')) . '</th><th>' . esc_html($this->t('Діє до', 'Expires')) . '</th><th>' . esc_html($this->t('Оголошення', 'Listings')) . '</th><th></th></tr></thead><tbody>';
+        foreach ($users as $user) {
+            $history = get_user_meta($user->ID, 'hps_payments', true);
+            $last = is_array($history) && $history ? end($history) : array();
+            $detail = add_query_arg(array('page' => 'hps-shops', 'shop_id' => $user->ID), admin_url('admin.php'));
+            $exp = (string) $this->meta($user->ID, 'expires', '—');
+            $expired_mark = ('—' !== $exp && $exp < current_time('Y-m-d')) ? ' <span style="color:#b91c1c;font-weight:600">(' . esc_html($this->t('прострочено', 'expired')) . ')</span>' : '';
+            echo '<tr>';
+            echo '<td><strong><a href="' . esc_url($detail) . '">' . esc_html($this->meta($user->ID, 'name', $user->display_name)) . '</a></strong></td>';
+            echo '<td>' . esc_html($user->display_name) . '</td>';
+            echo '<td>' . esc_html($this->meta($user->ID, 'email', $user->user_email)) . '</td>';
+            echo '<td>' . esc_html($last['amount'] ?? '—') . '</td>';
+            echo '<td>' . esc_html($exp) . $expired_mark . '</td>';
+            echo '<td>' . (int) $this->listings_count($user->ID) . '</td>';
+            echo '<td><a class="button button-small" href="' . esc_url(get_edit_user_link($user->ID)) . '">' . esc_html($this->t('Редагувати', 'Edit')) . '</a></td>';
+            echo '</tr>';
+        }
+        if (!$users) {
+            echo '<tr><td colspan="7">' . esc_html($this->t('Крамниць поки немає.', 'No shops yet.')) . '</td></tr>';
+        }
         echo '</tbody></table></div>';
     }
 
     public function user_profile_fields($user) {
-        if (!$this->can_manage()) return;
-        $history = get_user_meta($user->ID,'hps_payments',true);
-        if (!is_array($history)) $history = array();
-        echo '<h2>HivePress Shops</h2><table class="form-table">';
-        echo '<tr><th>' . esc_html($this->t('Роль крамниці','Shop role')) . '</th><td><label><input type="checkbox" name="hps_assign_shop" value="1" ' . checked($this->is_shop($user->ID),true,false) . '> ' . esc_html($this->t('Призначити роль «Крамниця»','Assign Shop role')) . '</label><p class="description">' . esc_html($this->t('Після збереження користувач отримає доступ до кабінету крамниці. Масове завантаження оголошень виконує адміністратор.','After saving, the user can access the shop account. Bulk listing uploads are handled by the site administrator.')) . '</p></td></tr>';
-        echo '<tr><th>' . esc_html($this->t('Статус заявки','Application status')) . '</th><td>' . esc_html($this->meta($user->ID,'application_status','—')) . '</td></tr>';
-        foreach (array('name'=>'Назва магазину','site'=>'Сайт','phone'=>'Телефон','address'=>'Адреса') as $key=>$label) {
-            $type = 'site' === $key ? 'url' : ('phone' === $key ? 'tel' : 'text');
-            echo '<tr><th>' . esc_html($this->t($label,$key)) . '</th><td><input class="regular-text" type="' . esc_attr($type) . '" name="hps_profile[' . esc_attr($key) . ']" value="' . esc_attr($this->meta($user->ID,$key)) . '"></td></tr>';
+        if (!$this->can_manage() || !$user instanceof WP_User) {
+            return;
         }
-        echo '<tr><th>' . esc_html($this->t('Короткий опис','Short description')) . '</th><td><textarea class="large-text" rows="3" maxlength="300" name="hps_profile[description]">' . esc_textarea($this->meta($user->ID,'description')) . '</textarea></td></tr>';
-        echo '<tr><th>' . esc_html($this->t('Додати оплату вручну — сума','Add manual payment — amount')) . '</th><td><input name="hps_payment[amount]" type="number" min="0" step="0.01"></td></tr><tr><th>' . esc_html($this->t('Валюта','Currency')) . '</th><td><input name="hps_payment[currency]" value="' . esc_attr($this->t('UAH','USD')) . '" maxlength="5"></td></tr><tr><th>' . esc_html($this->t('Метод оплати','Payment method')) . '</th><td><select name="hps_payment[method]"><option value="privat">Privat Envelope</option><option value="cash">' . esc_html($this->t('Готівка','Cash')) . '</option><option value="paypal">PayPal</option><option value="liqpay">LiqPay</option><option value="freemius">Freemius</option></select></td></tr><tr><th>' . esc_html($this->t('Дата оплати','Payment date')) . '</th><td><input type="date" name="hps_payment[date]" value="' . esc_attr(current_time('Y-m-d')) . '"></td></tr><tr><th>' . esc_html($this->t('Дата завершення','Expiry date')) . '</th><td><input type="date" name="hps_payment[until]" value="' . esc_attr($this->meta($user->ID,'expires')) . '"></td></tr></table><p class="description">' . esc_html($this->t('Заповніть суму, щоб додати оплату; після збереження профілю термін буде оновлено.','Enter an amount to record a payment; saving the profile also updates the expiry date.')) . '</p>';
+        $history = get_user_meta($user->ID, 'hps_payments', true);
+        if (!is_array($history)) {
+            $history = array();
+        }
+        echo '<h2>HivePress Shops v' . esc_html(HPS_VERSION) . '</h2>';
+        echo '<input type="hidden" name="hps_profile_present" value="1">';
+        echo '<table class="form-table">';
+        echo '<tr><th>' . esc_html($this->t('Роль «Крамниця»', 'Shop role')) . '</th><td><label><input type="checkbox" name="hps_assign_shop" value="1" ' . checked($this->is_shop($user->ID), true, false) . '> ' . esc_html($this->t('Призначити роль «Крамниця»', 'Assign Shop role')) . '</label><p class="description">' . esc_html($this->t('Після збереження користувач отримає доступ до кабінету Крамниці, каталогу та імпорту оголошень з CSV.', 'After saving, the user unlocks the Shop cabinet, directory listing and CSV import tools.')) . '</p></td></tr>';
+        echo '<tr><th>' . esc_html($this->t('Статус заявки', 'Application status')) . '</th><td><strong>' . esc_html($this->meta($user->ID, 'application_status', '—')) . '</strong></td></tr>';
+        $logo = $this->logo_html($user->ID);
+        if ($logo) {
+            echo '<tr><th>' . esc_html($this->t('Логотип', 'Logo')) . '</th><td>' . $logo . '</td></tr>';
+        }
+        $fields = array(
+            'name'    => array($this->t('Назва магазину', 'Shop name'), 'text'),
+            'site'    => array($this->t('Сайт', 'Website'), 'url'),
+            'email'   => array($this->t('Контактний email', 'Contact email'), 'email'),
+            'phone'   => array($this->t('Телефон', 'Phone'), 'tel'),
+            'address' => array($this->t('Адреса', 'Address'), 'text'),
+        );
+        foreach ($fields as $key => $cfg) {
+            echo '<tr><th>' . esc_html($cfg[0]) . '</th><td><input class="regular-text" type="' . esc_attr($cfg[1]) . '" name="hps_profile[' . esc_attr($key) . ']" value="' . esc_attr($this->meta($user->ID, $key)) . '"></td></tr>';
+        }
+        echo '<tr><th>' . esc_html($this->t('Короткий опис (до 300 символів)', 'Short description (up to 300 chars)')) . '</th><td><textarea class="large-text" rows="3" maxlength="300" name="hps_profile[description]">' . esc_textarea($this->meta($user->ID, 'description')) . '</textarea></td></tr>';
+        echo '<tr><th>' . esc_html($this->t('Термін дії Крамниці (діє до)', 'Shop expiry date')) . '</th><td><input type="date" name="hps_expires" value="' . esc_attr($this->meta($user->ID, 'expires')) . '"><p class="description">' . esc_html($this->t('Залиште порожнім для безстрокового доступу або вкажіть дату завершення.', 'Leave blank for unlimited access or pick an expiry date.')) . '</p></td></tr>';
+        echo '<tr><th>' . esc_html($this->t('Додати оплату вручну — сума', 'Add manual payment — amount')) . '</th><td><input name="hps_payment[amount]" type="number" min="0" step="0.01"></td></tr>';
+        echo '<tr><th>' . esc_html($this->t('Валюта', 'Currency')) . '</th><td><input name="hps_payment[currency]" value="' . esc_attr($this->t('UAH', 'USD')) . '" maxlength="5"></td></tr>';
+        echo '<tr><th>' . esc_html($this->t('Метод оплати', 'Payment method')) . '</th><td><select name="hps_payment[method]"><option value="privat">Privat Envelope</option><option value="cash">' . esc_html($this->t('Готівка', 'Cash')) . '</option><option value="paypal">PayPal</option><option value="liqpay">LiqPay</option><option value="freemius">Freemius</option></select></td></tr>';
+        echo '<tr><th>' . esc_html($this->t('Дата оплати', 'Payment date')) . '</th><td><input type="date" name="hps_payment[date]" value="' . esc_attr(current_time('Y-m-d')) . '"></td></tr>';
+        echo '<tr><th>' . esc_html($this->t('Продовжити до дати', 'Paid until')) . '</th><td><input type="date" name="hps_payment[until]" value="' . esc_attr($this->meta($user->ID, 'expires')) . '"></td></tr>';
+        echo '</table>';
         if ($history) {
-            echo '<h3>' . esc_html($this->t('Історія оплат','Payment history')) . '</h3><table class="widefat striped"><tr><th>' . esc_html($this->t('Дата','Date')) . '</th><th>' . esc_html($this->t('Сума','Amount')) . '</th><th>' . esc_html($this->t('Метод','Method')) . '</th><th>' . esc_html($this->t('Діє до','Expires')) . '</th></tr>';
-            foreach (array_reverse($history) as $p) echo '<tr><td>' . esc_html($p['date'] ?? '') . '</td><td>' . esc_html($p['amount'] ?? '') . '</td><td>' . esc_html($this->method_label($p['method'] ?? '')) . '</td><td>' . esc_html($p['until'] ?? '') . '</td></tr>';
+            echo '<h3>' . esc_html($this->t('Історія оплат', 'Payment history')) . '</h3><table class="widefat striped" style="max-width:900px"><tr><th>' . esc_html($this->t('Дата', 'Date')) . '</th><th>' . esc_html($this->t('Сума', 'Amount')) . '</th><th>' . esc_html($this->t('Метод', 'Method')) . '</th><th>' . esc_html($this->t('Діє до', 'Expires')) . '</th></tr>';
+            foreach (array_reverse($history) as $p) {
+                echo '<tr><td>' . esc_html($p['date'] ?? '') . '</td><td>' . esc_html($p['amount'] ?? '') . '</td><td>' . esc_html($this->method_label($p['method'] ?? '')) . '</td><td>' . esc_html($p['until'] ?? '') . '</td></tr>';
+            }
             echo '</table>';
         }
     }
 
     public function save_user_profile_fields($uid) {
-        if (!$this->can_manage() || !current_user_can('edit_user',$uid) || !isset($_POST['_wpnonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['_wpnonce'])),'update-user_'.$uid)) return;
+        if (!$this->can_manage() || !current_user_can('edit_user', $uid) || empty($_POST['hps_profile_present'])) {
+            return;
+        }
+        if (!isset($_POST['_wpnonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['_wpnonce'])), 'update-user_' . $uid)) {
+            return;
+        }
         $user = get_userdata($uid);
-        if (!$user) return;
+        if (!$user instanceof WP_User) {
+            return;
+        }
+
         if (isset($_POST['hps_profile']) && is_array($_POST['hps_profile'])) {
             $profile = wp_unslash($_POST['hps_profile']);
-            update_user_meta($uid,'hps_name',sanitize_text_field($profile['name'] ?? ''));
-            update_user_meta($uid,'hps_site',esc_url_raw($profile['site'] ?? ''));
-            update_user_meta($uid,'hps_phone',sanitize_text_field($profile['phone'] ?? ''));
-            update_user_meta($uid,'hps_address',sanitize_text_field($profile['address'] ?? ''));
+            update_user_meta($uid, 'hps_name', sanitize_text_field($profile['name'] ?? ''));
+            update_user_meta($uid, 'hps_site', esc_url_raw($profile['site'] ?? ''));
+            update_user_meta($uid, 'hps_email', sanitize_email($profile['email'] ?? ''));
+            update_user_meta($uid, 'hps_phone', sanitize_text_field($profile['phone'] ?? ''));
+            update_user_meta($uid, 'hps_address', sanitize_text_field($profile['address'] ?? ''));
             $description = sanitize_textarea_field($profile['description'] ?? '');
-            update_user_meta($uid,'hps_description',function_exists('mb_substr') ? mb_substr($description,0,300) : substr($description,0,300));
+            update_user_meta($uid, 'hps_description', function_exists('mb_substr') ? mb_substr($description, 0, 300) : substr($description, 0, 300));
         }
+
+        if (isset($_POST['hps_expires'])) {
+            $exp = sanitize_text_field(wp_unslash($_POST['hps_expires']));
+            if ('' === $exp) {
+                delete_user_meta($uid, 'hps_expires');
+            } elseif (preg_match('/^\d{4}-\d{2}-\d{2}$/', $exp)) {
+                update_user_meta($uid, 'hps_expires', $exp);
+            }
+        }
+
         $payment_recorded = false;
         if (isset($_POST['hps_payment']) && is_array($_POST['hps_payment'])) {
             $payment = wp_unslash($_POST['hps_payment']);
-            $amount_raw = trim((string)($payment['amount'] ?? ''));
-            if ('' !== $amount_raw && is_numeric($amount_raw) && (float)$amount_raw >= 0) {
+            $amount_raw = trim((string) ($payment['amount'] ?? ''));
+            if ('' !== $amount_raw && is_numeric($amount_raw) && (float) $amount_raw >= 0) {
                 $date = sanitize_text_field($payment['date'] ?? current_time('Y-m-d'));
                 $until = sanitize_text_field($payment['until'] ?? '');
-                if (preg_match('/^\\d{4}-\\d{2}-\\d{2}$/',$date) && preg_match('/^\\d{4}-\\d{2}-\\d{2}$/',$until)) {
+                if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) && ('' === $until || preg_match('/^\d{4}-\d{2}-\d{2}$/', $until))) {
                     $currency = strtoupper(sanitize_text_field($payment['currency'] ?? 'UAH'));
                     $method = sanitize_key($payment['method'] ?? 'cash');
-                    if (!in_array($method,array('privat','cash','paypal','liqpay','freemius'),true)) $method='cash';
-                    $history = get_user_meta($uid,'hps_payments',true);
-                    if (!is_array($history)) $history=array();
-                    $amount = (float)$amount_raw;
-                    $history[] = array('amount'=>number_format($amount,2,'.','').' '.$currency,'amount_numeric'=>$amount,'currency'=>$currency,'method'=>$method,'date'=>$date,'until'=>$until,'source_key'=>'manual:'.wp_generate_uuid4());
-                    update_user_meta($uid,'hps_payments',$history);
-                    update_user_meta($uid,'hps_expires',$until);
-                    update_user_meta($uid,'hps_application_status','approved');
+                    if (!in_array($method, array('privat', 'cash', 'paypal', 'liqpay', 'freemius'), true)) {
+                        $method = 'cash';
+                    }
+                    $history = get_user_meta($uid, 'hps_payments', true);
+                    if (!is_array($history)) {
+                        $history = array();
+                    }
+                    $amount = (float) $amount_raw;
+                    $history[] = array(
+                        'amount'         => number_format($amount, 2, '.', '') . ' ' . $currency,
+                        'amount_numeric' => $amount,
+                        'currency'       => $currency,
+                        'method'         => $method,
+                        'date'           => $date,
+                        'until'          => $until ?: $this->t('Безстроково', 'Lifetime'),
+                        'source_key'     => 'manual:' . wp_generate_uuid4(),
+                    );
+                    update_user_meta($uid, 'hps_payments', $history);
+                    if ($until) {
+                        update_user_meta($uid, 'hps_expires', $until);
+                    }
+                    update_user_meta($uid, 'hps_application_status', 'approved');
                     $payment_recorded = true;
                 }
             }
         }
-        $roles = (array)$user->roles;
+
+        $roles = (array) $user->roles;
         $assign_shop = !empty($_POST['hps_assign_shop']) || $payment_recorded;
-        if ($assign_shop && !in_array('shop',$roles,true)) {
+        if ($assign_shop && !in_array('shop', $roles, true)) {
+            $this->register_role();
             $user->add_role('shop');
-            update_user_meta($uid,'hps_application_status','approved');
-            wp_mail($user->user_email,$this->t('Вашу крамницю схвалено','Your shop has been approved'),$this->t('Вам призначено роль «Крамниця». Відкрийте кабінет: ','You have been assigned the Shop role. Open your account: ') . $this->page_url('shop-account'));
-        } elseif (!$assign_shop && in_array('shop',$roles,true)) {
+            update_user_meta($uid, 'hps_application_status', 'approved');
+            $this->sync_vendor_post($uid);
+            if (is_email($user->user_email)) {
+                wp_mail(
+                    $user->user_email,
+                    $this->t('Вашу крамницю схвалено', 'Your shop has been approved'),
+                    $this->t("Вітаємо! Вам призначено роль «Крамниця».\nКабінет крамниці: ", "Congratulations! You have been assigned the Shop role.\nShop account: ") . $this->page_url('shop-account')
+                        . "\n" . $this->t('Каталог крамниць: ', 'Shop directory: ') . $this->page_url('shops')
+                );
+            }
+        } elseif ($assign_shop && in_array('shop', $roles, true)) {
+            $this->sync_vendor_post($uid);
+        } elseif (!$assign_shop && in_array('shop', $roles, true)) {
             $user->remove_role('shop');
+            update_user_meta($uid, 'hps_application_status', 'revoked');
         }
     }
 
     public function save_shop_admin() {
-        if (!$this->can_manage()) wp_die('Forbidden');
+        if (!$this->can_manage()) {
+            wp_die('Forbidden');
+        }
         check_admin_referer('hps_save_shop');
         $uid = absint($_POST['user_id'] ?? 0);
-        if (!$uid || !get_userdata($uid)) wp_die('Invalid user');
+        if (!$uid || !get_userdata($uid)) {
+            wp_die('Invalid user');
+        }
         $end = sanitize_text_field(wp_unslash($_POST['expires'] ?? ''));
-        update_user_meta($uid,'hps_expires',$end);
-        wp_safe_redirect(get_edit_user_link($uid)); exit;
+        if ('' === $end) {
+            delete_user_meta($uid, 'hps_expires');
+        } else {
+            update_user_meta($uid, 'hps_expires', $end);
+        }
+        wp_safe_redirect(get_edit_user_link($uid));
+        exit;
     }
 
     public function manual_payment() {
-        if (!$this->can_manage()) wp_die('Forbidden');
+        if (!$this->can_manage()) {
+            wp_die('Forbidden');
+        }
         check_admin_referer('hps_manual_payment');
         $uid = absint($_POST['user_id'] ?? 0);
-        if (!$uid || !get_userdata($uid)) wp_die('Invalid user');
-        $amount = (float)($_POST['amount'] ?? 0);
+        if (!$uid || !get_userdata($uid)) {
+            wp_die('Invalid user');
+        }
+        $amount = (float) ($_POST['amount'] ?? 0);
         $currency = strtoupper(sanitize_text_field(wp_unslash($_POST['currency'] ?? 'UAH')));
         $method = sanitize_key(wp_unslash($_POST['method'] ?? 'cash'));
-        $allowed = array('privat','cash','paypal','liqpay','freemius');
-        if (!in_array($method,$allowed,true)) $method='cash';
+        if (!in_array($method, array('privat', 'cash', 'paypal', 'liqpay', 'freemius'), true)) {
+            $method = 'cash';
+        }
         $date = sanitize_text_field(wp_unslash($_POST['date'] ?? current_time('Y-m-d')));
         $until = sanitize_text_field(wp_unslash($_POST['until'] ?? ''));
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/',$date) || !preg_match('/^\d{4}-\d{2}-\d{2}$/',$until)) wp_die('Invalid date');
-        $history = get_user_meta($uid,'hps_payments',true);
-        if (!is_array($history)) $history=array();
-        $history[] = array('amount'=>number_format($amount,2,'.','').' '.$currency,'amount_numeric'=>$amount,'currency'=>$currency,'method'=>$method,'date'=>$date,'until'=>$until,'source_key'=>'manual:'.wp_generate_uuid4());
-        update_user_meta($uid,'hps_payments',$history);
-        update_user_meta($uid,'hps_expires',$until);
-        update_user_meta($uid,'hps_application_status','approved');
-        $user=get_userdata($uid);
-        if ($user && !$this->is_shop($uid)) $user->add_role('shop');
-        wp_safe_redirect(get_edit_user_link($uid)); exit;
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $until)) {
+            wp_die('Invalid date');
+        }
+        $history = get_user_meta($uid, 'hps_payments', true);
+        if (!is_array($history)) {
+            $history = array();
+        }
+        $history[] = array(
+            'amount'         => number_format($amount, 2, '.', '') . ' ' . $currency,
+            'amount_numeric' => $amount,
+            'currency'       => $currency,
+            'method'         => $method,
+            'date'           => $date,
+            'until'          => $until,
+            'source_key'     => 'manual:' . wp_generate_uuid4(),
+        );
+        update_user_meta($uid, 'hps_payments', $history);
+        update_user_meta($uid, 'hps_expires', $until);
+        update_user_meta($uid, 'hps_application_status', 'approved');
+        $user = get_userdata($uid);
+        if ($user instanceof WP_User && !$this->is_shop($uid)) {
+            $user->add_role('shop');
+            $this->sync_vendor_post($uid);
+        }
+        wp_safe_redirect(get_edit_user_link($uid));
+        exit;
     }
 
     public function settings_page() {
-        if (!$this->can_manage()) return;
-        echo '<div class="wrap"><h1>' . esc_html($this->t('Оплати HivePress Shops','HivePress Shops payments')) . ' <span style="font-size:13px;color:#646970;font-weight:400">v' . esc_html(HPS_VERSION) . '</span></h1>';
+        if (!$this->can_manage()) {
+            return;
+        }
+        echo '<div class="wrap"><h1>' . esc_html($this->t('Налаштування HivePress Shops', 'HivePress Shops Settings')) . ' <span style="font-size:13px;color:#646970;font-weight:400">v' . esc_html(HPS_VERSION) . '</span></h1>';
+        if (!empty($_GET['hps_pages_synced'])) {
+            echo '<div class="notice notice-success is-dismissible"><p>' . esc_html($this->t('Усі сторінки перевірено та створено.', 'All pages verified and synced.')) . '</p></div>';
+        }
         $id = $this->paybox_service_id();
-        echo '<div class="notice notice-info inline"><p>' . esc_html($this->t('Оплати та автоматичне продовження налаштовуються централізовано в UA Project Manager → UA Pay Box → Послуги. Тут не потрібно вводити окремі посилання чи секрети.','Payments and automatic renewals are managed centrally in UA Project Manager → UA Pay Box → Services. No separate URLs or secrets are required here.')) . '</p></div>';
-        echo '<table class="form-table"><tr><th>' . esc_html($this->t('Послуга Pay Box','Pay Box service')) . '</th><td><code>hivepress-shops</code></td></tr><tr><th>' . esc_html($this->t('ID послуги','Service ID')) . '</th><td>' . ($id ? (int)$id : esc_html($this->t('Не зареєстрована — перевірте UA Project Manager','Not registered — check UA Project Manager'))) . '</td></tr></table>';
-        echo '<p><a class="button" href="' . esc_url($this->page_url('shop-instructions')) . '">' . esc_html($this->t('Відкрити інструкцію','Open instructions')) . '</a></p></div>';
+        echo '<div class="notice notice-info inline"><p>' . esc_html($this->t('Оплати та автоматичне продовження налаштовуються централізовано в UA Project Manager → UA Pay Box → Послуги.', 'Payments and automatic renewals are managed centrally in UA Project Manager → UA Pay Box → Services.')) . '</p></div>';
+        echo '<table class="form-table"><tr><th>' . esc_html($this->t('Послуга Pay Box', 'Pay Box service')) . '</th><td><code>hivepress-shops</code></td></tr>';
+        echo '<tr><th>' . esc_html($this->t('ID послуги', 'Service ID')) . '</th><td>' . ($id ? (int) $id : esc_html($this->t('Не зареєстрована (необовʼязково для ручного керування)', 'Not registered (optional for manual management)'))) . '</td></tr></table>';
+
+        echo '<h2>' . esc_html($this->t('Сторінки плагіна (автостворення)', 'Plugin pages')) . '</h2>';
+        echo '<table class="widefat striped" style="max-width:920px;margin-bottom:14px"><thead><tr><th>' . esc_html($this->t('Сторінка', 'Page')) . '</th><th>Slug</th><th>Shortcode</th><th>' . esc_html($this->t('Статус', 'Status')) . '</th></tr></thead><tbody>';
+        foreach ($this->page_definitions() as $slug => $data) {
+            $p = get_page_by_path($slug, OBJECT, 'page');
+            $ok = $p && 'publish' === $p->post_status;
+            echo '<tr>';
+            echo '<td><strong>' . esc_html($this->t($data[1], $data[2])) . '</strong></td>';
+            echo '<td><code>/' . esc_html($slug) . '/</code></td>';
+            echo '<td><code>' . esc_html($data[0]) . '</code></td>';
+            echo '<td>' . ($ok ? '<a target="_blank" rel="noopener" href="' . esc_url(get_permalink($p)) . '">✓ ' . esc_html($this->t('Опубліковано', 'Published')) . '</a>' : '<span style="color:#b91c1c">' . esc_html($this->t('Не знайдено', 'Missing')) . '</span>') . '</td>';
+            echo '</tr>';
+        }
+        echo '</tbody></table>';
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        echo '<input type="hidden" name="action" value="hps_sync_pages">';
+        wp_nonce_field('hps_sync_pages');
+        echo '<button type="submit" class="button button-primary">' . esc_html($this->t('Створити / перевірити сторінки', 'Create / verify pages')) . '</button> ';
+        echo '<a class="button" href="' . esc_url($this->page_url('shop-instructions')) . '" target="_blank">' . esc_html($this->t('Відкрити інструкцію', 'Open instructions')) . '</a>';
+        echo '</form></div>';
     }
 
+    /* ====================================================================== */
+    /* GitHub Updater                                                         */
+    /* ====================================================================== */
+
     public function updater() {
-        add_filter('update_plugins_github.com', array($this,'update_uri'), 10, 4);
-        add_filter('pre_set_site_transient_update_plugins', array($this,'check_update'));
-        add_filter('plugins_api', array($this,'plugin_info'), 10, 3);
-        add_filter('upgrader_source_selection', array($this,'fix_update_directory'), 10, 4);
+        add_filter('update_plugins_github.com', array($this, 'update_uri'), 10, 4);
+        add_filter('pre_set_site_transient_update_plugins', array($this, 'check_update'));
+        add_filter('plugins_api', array($this, 'plugin_info'), 10, 3);
+        add_filter('upgrader_source_selection', array($this, 'fix_update_directory'), 10, 4);
     }
-    public function update_uri($update,$plugin_data,$plugin_file,$locales) {
-        if (HPS_BASENAME !== $plugin_file) return $update;
-        $release=$this->latest_release();
-        if (!$release || !version_compare(HPS_VERSION,$release['version'],'<')) return false;
-        return array('slug'=>'hivepress-shops','version'=>$release['version'],'url'=>$release['url'],'package'=>$release['package']);
+
+    public function update_uri($update, $plugin_data, $plugin_file, $locales) {
+        if (HPS_BASENAME !== $plugin_file) {
+            return $update;
+        }
+        $release = $this->latest_release();
+        if (!$release || !version_compare(HPS_VERSION, $release['version'], '<')) {
+            return false;
+        }
+        return array('slug' => 'hivepress-shops', 'version' => $release['version'], 'url' => $release['url'], 'package' => $release['package']);
     }
+
     private function latest_release() {
-        $cached=get_transient('hps_latest_release');
-        if (is_array($cached)) return $cached;
-        $response=wp_remote_get('https://api.github.com/repos/'.HPS_REPO.'/releases/latest',array('timeout'=>12,'headers'=>array('Accept'=>'application/vnd.github+json','User-Agent'=>'HivePress-Shops-Updater')));
-        $data = (!is_wp_error($response) && 200 === (int)wp_remote_retrieve_response_code($response)) ? json_decode(wp_remote_retrieve_body($response),true) : array();
-        $tag = !empty($data['tag_name']) ? (string)$data['tag_name'] : '';
-        $release_url = !empty($data['html_url']) ? esc_url_raw($data['html_url']) : 'https://github.com/'.HPS_REPO.'/releases/latest';
-        // HTML fallback avoids GitHub REST API rate limits on shared hosting.
+        $cached = get_transient('hps_latest_release');
+        if (is_array($cached)) {
+            return $cached;
+        }
+        $response = wp_remote_get('https://api.github.com/repos/' . HPS_REPO . '/releases/latest', array(
+            'timeout' => 12,
+            'headers' => array('Accept' => 'application/vnd.github+json', 'User-Agent' => 'HivePress-Shops-Updater'),
+        ));
+        $data = (!is_wp_error($response) && 200 === (int) wp_remote_retrieve_response_code($response)) ? json_decode(wp_remote_retrieve_body($response), true) : array();
+        $tag = !empty($data['tag_name']) ? (string) $data['tag_name'] : '';
+        $release_url = !empty($data['html_url']) ? esc_url_raw($data['html_url']) : 'https://github.com/' . HPS_REPO . '/releases/latest';
         if ('' === $tag) {
-            $page = wp_remote_get('https://github.com/'.HPS_REPO.'/releases/latest',array('timeout'=>18,'redirection'=>5,'headers'=>array('User-Agent'=>'Mozilla/5.0 (compatible; HivePress-Shops-Updater/1.0)')));
-            if (!is_wp_error($page) && 200 === (int)wp_remote_retrieve_response_code($page)) {
+            $page = wp_remote_get('https://github.com/' . HPS_REPO . '/releases/latest', array(
+                'timeout'     => 18,
+                'redirection' => 5,
+                'headers'     => array('User-Agent' => 'Mozilla/5.0 (compatible; HivePress-Shops-Updater/1.0)'),
+            ));
+            if (!is_wp_error($page) && 200 === (int) wp_remote_retrieve_response_code($page)) {
                 $html = wp_remote_retrieve_body($page);
-                if (is_string($html) && preg_match('~/'.preg_quote(HPS_REPO,'~').'/releases/tag/([^"?#/<>]+)~i',$html,$match)) $tag = rawurldecode(html_entity_decode($match[1],ENT_QUOTES,'UTF-8'));
+                if (is_string($html) && preg_match('~/' . preg_quote(HPS_REPO, '~') . '/releases/tag/([^"?#/<>]+)~i', $html, $match)) {
+                    $tag = rawurldecode(html_entity_decode($match[1], ENT_QUOTES, 'UTF-8'));
+                }
             }
         }
-        $version=ltrim($tag,'vV');
-        if (!preg_match('/^\d+(?:\.\d+){1,2}$/',$version)) return null;
-        $package='https://github.com/'.HPS_REPO.'/releases/latest/download/hivepress-shops.zip';
-        $release=array('version'=>$version,'url'=>$release_url,'package'=>$package);
-        set_transient('hps_latest_release',$release,15*MINUTE_IN_SECONDS);
+        $version = ltrim($tag, 'vV');
+        if (!preg_match('/^\d+(?:\.\d+){1,2}$/', $version)) {
+            return null;
+        }
+        $package = 'https://github.com/' . HPS_REPO . '/releases/latest/download/hivepress-shops.zip';
+        $release = array('version' => $version, 'url' => $release_url, 'package' => $package);
+        set_transient('hps_latest_release', $release, 15 * MINUTE_IN_SECONDS);
         return $release;
     }
+
     public function check_update($transient) {
-        if (!is_object($transient) || empty($transient->checked)) return $transient;
-        $release=$this->latest_release();
-        if ($release && is_array($transient->response) && version_compare(HPS_VERSION,$release['version'],'<')) {
-            $transient->response[HPS_BASENAME]=(object)array('slug'=>'hivepress-shops','plugin'=>HPS_BASENAME,'new_version'=>$release['version'],'url'=>$release['url'],'package'=>$release['package']);
+        if (!is_object($transient) || empty($transient->checked)) {
+            return $transient;
+        }
+        $release = $this->latest_release();
+        if ($release && version_compare(HPS_VERSION, $release['version'], '<')) {
+            if (!isset($transient->response) || !is_array($transient->response)) {
+                $transient->response = array();
+            }
+            $transient->response[HPS_BASENAME] = (object) array(
+                'slug'        => 'hivepress-shops',
+                'plugin'      => HPS_BASENAME,
+                'new_version' => $release['version'],
+                'url'         => $release['url'],
+                'package'     => $release['package'],
+            );
         }
         return $transient;
     }
-    public function plugin_info($result,$action,$args) {
-        if ('plugin_information' !== $action || empty($args->slug) || 'hivepress-shops' !== $args->slug) return $result;
-        $release=$this->latest_release();
-        if (!$release) return $result;
-        return (object)array('name'=>'HivePress Shops','slug'=>'hivepress-shops','version'=>$release['version'],'download_link'=>$release['package'],'requires_php'=>'7.4','sections'=>array('description'=>'Shop directory, seller account and payment management for HivePress.'));
+
+    public function plugin_info($result, $action, $args) {
+        if ('plugin_information' !== $action || empty($args->slug) || 'hivepress-shops' !== $args->slug) {
+            return $result;
+        }
+        $release = $this->latest_release();
+        return (object) array(
+            'name'          => 'HivePress Shops',
+            'slug'          => 'hivepress-shops',
+            'version'       => $release ? $release['version'] : HPS_VERSION,
+            'download_link' => $release ? $release['package'] : 'https://github.com/' . HPS_REPO . '/releases/latest/download/hivepress-shops.zip',
+            'homepage'      => 'https://github.com/' . HPS_REPO,
+            'sections'      => array('description' => $this->t('Каталог крамниць, заявка на роль, кабінет і фронтенд-імпорт CSV для HivePress.', 'Shop directory, application workflow, seller cabinet and frontend CSV import/export for HivePress.')),
+        );
     }
-    public function fix_update_directory($source,$remote_source,$upgrader,$hook_extra) {
-        if (empty($hook_extra['plugin']) || HPS_BASENAME !== $hook_extra['plugin']) return $source;
+
+    public function fix_update_directory($source, $remote_source, $upgrader, $hook_extra) {
         global $wp_filesystem;
-        $target=trailingslashit($remote_source).'hivepress-shops/';
-        if (untrailingslashit($source) !== untrailingslashit($target) && $wp_filesystem && $wp_filesystem->move($source,$target,true)) return $target;
-        return $source;
+        if (empty($hook_extra['plugin']) || HPS_BASENAME !== $hook_extra['plugin'] || !$wp_filesystem) {
+            return $source;
+        }
+        $corrected = trailingslashit($remote_source) . 'hivepress-shops/';
+        if (untrailingslashit($source) === untrailingslashit($corrected)) {
+            return $source;
+        }
+        return $wp_filesystem->move($source, $corrected, true) ? $corrected : $source;
     }
-    public function clear_update_cache($upgrader,$options) {
-        if (!empty($options['action']) && 'update' === $options['action'] && (!isset($options['type']) || 'plugin' === $options['type'])) {
+
+    public function clear_update_cache($upgrader, $options) {
+        if (!empty($options['action']) && 'update' === $options['action'] && !empty($options['type']) && 'plugin' === $options['type']) {
             delete_transient('hps_latest_release');
-            delete_site_transient('update_plugins');
         }
     }
 }
+
 HPS_Plugin::instance();
-register_activation_hook(__FILE__, function(){ HPS_Plugin::instance()->activate(); });
-register_deactivation_hook(__FILE__, function(){ HPS_Plugin::instance()->deactivate(); });
-
-
-/* UA Tools shared admin footer and UA Project Manager advertising integration. */
-if (!class_exists('UA_Tools_Admin_Promo', false)) {
-    final class UA_Tools_Admin_Promo {
-        private static $items = array();
-
-        public static function boot($slug, $title) {
-            $slug = preg_replace('/[^a-z0-9_-]/', '', strtolower((string)$slug));
-            if (!$slug || isset(self::$items[$slug])) return;
-            self::$items[$slug] = array('title' => trim(strip_tags((string)$title)));
-            add_action('admin_menu', function() use ($slug, $title) {
-                add_options_page(
-                    $title . ' — ' . (strpos((string)get_locale(), 'uk') === 0 ? 'Реклама' : 'Promotion'),
-                    $title . ' — ' . (strpos((string)get_locale(), 'uk') === 0 ? 'Реклама' : 'Promotion'),
-                    'manage_options',
-                    'ua-tools-promo-' . $slug,
-                    function() use ($slug) { UA_Tools_Admin_Promo::settings_page($slug); }
-                );
-            }, 99);
-            add_action('admin_enqueue_scripts', function($hook) use ($slug) {
-                if (strpos((string)$hook, 'ua-tools-promo-' . $slug) === false) return;
-                wp_enqueue_media();
-                wp_add_inline_script('jquery', "jQuery(function($){var frame;$('#uatp-select-{$slug}').on('click',function(e){e.preventDefault();frame=wp.media({title:'Select banner',button:{text:'Use banner'},multiple:false,library:{type:'image'}});frame.on('select',function(){var a=frame.state().get('selection').first().toJSON();$('#uatp-image-id-{$slug}').val(a.id);$('#uatp-preview-{$slug}').attr('src',a.url).show();});frame.open();});$('#uatp-clear-{$slug}').on('click',function(e){e.preventDefault();$('#uatp-image-id-{$slug}').val('');$('#uatp-preview-{$slug}').hide();});});");
-            });
-            add_action('admin_footer', function() use ($slug) { UA_Tools_Admin_Promo::render_footer($slug); }, 99);
-        }
-
-        private static function option_key($slug) { return 'ua_tools_admin_promo_' . preg_replace('/[^a-z0-9_-]/', '', strtolower((string)$slug)); }
-
-        public static function settings_page($slug) {
-            if (!current_user_can('manage_options')) wp_die('Access denied');
-            $o = get_option(self::option_key($slug), array());
-            $o = wp_parse_args(is_array($o) ? $o : array(), array(
-                'enabled' => 0, 'html' => '', 'url' => '', 'image_id' => 0, 'project_id' => 0
-            ));
-            $uk = strpos((string)get_locale(), 'uk') === 0;
-            $save_url = admin_url('options.php');
-            echo '<div class="wrap"><h1>' . esc_html(self::$items[$slug]['title']) . ' — ' . esc_html($uk ? 'Блок «Всі плагіни» та реклама' : 'All plugins and advertising') . '</h1>';
-            echo '<form method="post" action="' . esc_url($save_url) . '">';
-            settings_fields('ua_tools_admin_promo_group_' . $slug);
-            echo '<input type="hidden" name="' . esc_attr(self::option_key($slug)) . '[enabled]" value="0">';
-            echo '<p><label><input type="checkbox" name="' . esc_attr(self::option_key($slug)) . '[enabled]" value="1" ' . checked(!empty($o['enabled']), true, false) . '> ' . esc_html($uk ? 'Показувати блок унизу адмінки' : 'Show the block at the bottom of the admin area') . '</label></p>';
-            echo '<h2>' . esc_html($uk ? 'Рекламний блок' : 'Advertising block') . '</h2>';
-            echo '<p>' . esc_html($uk ? 'Вкажіть HTML або виберіть банер із медіатеки. Посилання застосовується до банера.' : 'Enter HTML or select a banner from the media library. The URL is used for the banner.') . '</p>';
-            echo '<p><label>' . esc_html($uk ? 'HTML-код реклами' : 'Advertisement HTML') . '</label><textarea class="large-text code" rows="6" name="' . esc_attr(self::option_key($slug)) . '[html]">' . esc_textarea($o['html']) . '</textarea></p>';
-            echo '<p><label>' . esc_html($uk ? 'URL переходу' : 'Target URL') . '</label><input class="regular-text" type="url" name="' . esc_attr(self::option_key($slug)) . '[url]" value="' . esc_attr($o['url']) . '" placeholder="https://"></p>';
-            $image = $o['image_id'] ? wp_get_attachment_image_url((int)$o['image_id'], 'large') : '';
-            echo '<input type="hidden" id="uatp-image-id-' . esc_attr($slug) . '" name="' . esc_attr(self::option_key($slug)) . '[image_id]" value="' . absint($o['image_id']) . '">';
-            echo '<p><button class="button" id="uatp-select-' . esc_attr($slug) . '">' . esc_html($uk ? 'Вибрати банер із медіатеки' : 'Choose banner from media library') . '</button> <button class="button" id="uatp-clear-' . esc_attr($slug) . '">' . esc_html($uk ? 'Очистити' : 'Clear') . '</button></p>';
-            echo '<img id="uatp-preview-' . esc_attr($slug) . '" src="' . esc_url($image ?: '') . '" style="max-width:360px;height:auto;' . ($image ? '' : 'display:none;') . '">';
-            echo '<h2>' . esc_html($uk ? 'Зв’язок з UA Project Manager' : 'UA Project Manager connection') . '</h2>';
-            echo '<p>' . esc_html($uk ? 'ID проєкту з рекламним блоком у UA Project Manager. Якщо активний блок знайдено, він має пріоритет над локальним банером.' : 'Project ID with an advertising block in UA Project Manager. An active linked block takes priority over the local banner.') . '</p>';
-            $projects = class_exists('UAPM_Projects') ? UAPM_Projects::get_all(array('limit' => 200, 'orderby' => 'name', 'order' => 'ASC')) : array();
-            if (is_array($projects) && !empty($projects)) {
-                echo '<select name="' . esc_attr(self::option_key($slug)) . '[project_id]"><option value="0">' . esc_html($uk ? '— Не вибрано —' : '— Not selected —') . '</option>';
-                foreach ($projects as $project) {
-                    $pid = absint($project->id ?? 0);
-                    if (!$pid) continue;
-                    echo '<option value="' . $pid . '" ' . selected(absint($o['project_id']), $pid, false) . '>' . esc_html($project->name ?? ('Project #' . $pid)) . '</option>';
-                }
-                echo '</select>';
-            } else {
-                echo '<input type="number" min="0" name="' . esc_attr(self::option_key($slug)) . '[project_id]" value="' . absint($o['project_id']) . '">';
-            }
-            submit_button($uk ? 'Зберегти' : 'Save');
-            echo '</form></div>';
-        }
-
-        public static function register_settings() {
-            foreach (self::$items as $slug => $item) {
-                register_setting('ua_tools_admin_promo_group_' . $slug, self::option_key($slug), array(
-                    'type' => 'array',
-                    'sanitize_callback' => function($value) {
-                        $value = is_array($value) ? $value : array();
-                        return array(
-                            'enabled' => !empty($value['enabled']) ? 1 : 0,
-                            'html' => current_user_can('unfiltered_html') ? (string)($value['html'] ?? '') : wp_kses_post((string)($value['html'] ?? '')),
-                            'url' => esc_url_raw($value['url'] ?? ''),
-                            'image_id' => absint($value['image_id'] ?? 0),
-                            'project_id' => absint($value['project_id'] ?? 0),
-                        );
-                    },
-                    'default' => array()
-                ));
-            }
-        }
-
-        private static function project_ad($project_id) {
-            global $wpdb;
-            if (!$project_id) return null;
-            $table = $wpdb->prefix . 'uapm_ad_blocks';
-            $exists = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table));
-            if ($exists !== $table) return null;
-            $today = current_time('Y-m-d');
-            $rows = $wpdb->get_results($wpdb->prepare(
-                "SELECT banner_html,banner_image,target_url,project_ids FROM {$table} WHERE status='active' AND start_date<=%s AND end_date>=%s ORDER BY id DESC LIMIT 50",
-                $today, $today
-            ), ARRAY_A);
-            foreach ((array)$rows as $row) {
-                $ids = json_decode((string)$row['project_ids'], true);
-                if (is_array($ids) && in_array((int)$project_id, array_map('intval', $ids), true)) return $row;
-            }
-            return null;
-        }
-
-        public static function render_footer($slug) {
-            if (!current_user_can('manage_options')) return;
-            $o = get_option(self::option_key($slug), array());
-            if (empty($o['enabled'])) return;
-            $ad = self::project_ad(absint($o['project_id'] ?? 0));
-            $html = '';
-            if ($ad) {
-                if (!empty($ad['banner_html'])) {
-                    $html = wp_kses_post($ad['banner_html']);
-                    if (!empty($ad['target_url']) && stripos($html, '<a ') === false) $html = '<a href="' . esc_url($ad['target_url']) . '" target="_blank" rel="noopener noreferrer">' . $html . '</a>';
-                } elseif (!empty($ad['banner_image'])) $html = '<a href="' . esc_url($ad['target_url']) . '" target="_blank" rel="noopener noreferrer"><img src="' . esc_url($ad['banner_image']) . '" alt="" style="max-width:100%;height:auto"></a>';
-            }
-            if (!$html && !empty($o['html'])) {
-                $html = current_user_can('unfiltered_html') ? $o['html'] : wp_kses_post($o['html']);
-                if (!empty($o['url']) && stripos($html, '<a ') === false) $html = '<a href="' . esc_url($o['url']) . '" target="_blank" rel="noopener noreferrer">' . $html . '</a>';
-            }
-            if (!$html && !empty($o['image_id'])) {
-                $src = wp_get_attachment_image_url((int)$o['image_id'], 'large');
-                if ($src) { $img = '<img src="' . esc_url($src) . '" alt="" style="max-width:100%;height:auto">'; $html = !empty($o['url']) ? '<a href="' . esc_url($o['url']) . '" target="_blank" rel="noopener noreferrer">' . $img . '</a>' : $img; }
-            }
-            $uk = strpos((string)get_locale(), 'uk') === 0;
-            echo '<div class="ua-tools-admin-promo" style="box-sizing:border-box;margin:24px 20px 12px 0;padding:14px 18px;background:#fff;border:1px solid #dcdcde;border-radius:8px;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap">';
-            echo '<a href="https://uaserver.pp.ua" target="_blank" rel="noopener noreferrer" style="font-weight:700;text-decoration:none">' . esc_html($uk ? 'Всі плагіни' : 'All plugins') . '</a>';
-            if ($html) echo '<div style="flex:1;min-width:240px;text-align:center">' . $html . '</div>';
-            echo '</div>';
-        }
-    }
-    add_action('admin_init', array('UA_Tools_Admin_Promo', 'register_settings'), 20);
-}
-
-if (class_exists('UA_Tools_Admin_Promo')) { UA_Tools_Admin_Promo::boot('hivepress-shops', 'HivePress Shops'); }
+register_activation_hook(__FILE__, array('HPS_Plugin', 'on_activate'));
+register_deactivation_hook(__FILE__, array('HPS_Plugin', 'on_deactivate'));
