@@ -31,7 +31,7 @@ The public directory supports table and card layouts. Logo opens the shop listin
 
 ## Seller cabinet
 
-The cabinet allows shop profile editing and displays listing count, listing link, payment history, subscription expiry, renewal methods, CSV import/export and instructions. CSV template download calls the Voice ADD CSV template endpoint directly.
+The cabinet allows shop profile editing and displays listing count, listing link, payment history, subscription expiry, renewal methods, CSV import/export and instructions. When UA HP Nova Poshta is active, the cabinet also embeds the seller's own delivery orders, buyer contacts, destination details, TTN number and live tracking status. CSV template download calls the Voice ADD CSV template endpoint directly.
 
 ## Payments and renewals
 
@@ -50,6 +50,7 @@ A contact card is appended only to a single HivePress listing whose author has t
 - `[hps_account]`
 - `[hps_shops]`
 - `[hps_instructions]`
+- The `[hps_account]` cabinet automatically displays `[ua_hpnp_seller_orders]` when UA HP Nova Poshta is active.
 
 ## Updates and release package
 
