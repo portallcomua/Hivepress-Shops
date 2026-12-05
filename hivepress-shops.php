@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: HivePress Shops
- * Description: Shop directory, seller cabinet, subscription payments and Voice ADD bulk listing tools for HivePress.
+ * Description: Shop directory, seller cabinet and UA Pay Box subscription integration for HivePress.
  * Version: 1.4.0
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
@@ -381,8 +381,6 @@ final class HPS_Plugin {
         $freemius_url = $this->freemius_checkout_url($uid);
         $privat_url = $this->privat_checkout_url();
         $paypal_url = '';
-        $import_url = '';
-        $template_url = '';
         ob_start();
         echo $this->styles() . '<div class="hps-wrap"><h2>' . esc_html($this->t('Кабінет крамниці','Shop account')) . '</h2>';
         if (shortcode_exists('ua_hpnp_seller_orders')) { echo do_shortcode('[ua_hpnp_seller_orders]'); }
@@ -398,7 +396,7 @@ final class HPS_Plugin {
         } else {
             if ($freemius_url) echo '<a class="hps-btn" target="_blank" rel="noopener noreferrer" href="' . esc_url($freemius_url) . '">' . esc_html($this->t('Оплатити Freemius','Pay with Freemius')) . '</a>';
         }
-        if (!$freemius_url && ('uk' !== $this->lang || (!$privat_url && !$paypal_url))) echo '<p class="hps-muted">' . esc_html($this->t('Посилання на оплату ще не налаштовані адміністратором.','Payment links have not been configured by the site administrator.')) . '</p>';
+        if (!$freemius_url && !$privat_url) echo '<p class="hps-muted">' . esc_html($this->t('Оплату ще не налаштовано. Перевірте послугу hivepress-shops у UA Project Manager → UA Pay Box.','Payments are not configured yet. Check the hivepress-shops service in UA Project Manager → UA Pay Box.')) . '</p>';
         echo '<p class="hps-muted">' . esc_html($this->t('Платежі Freemius синхронізуються через UA Project Manager / Pay Box. Приват Конверт і готівку адміністратор додає вручну після перевірки.','Freemius payments sync through UA Project Manager / Pay Box. Privat Envelope and cash payments are entered manually by the administrator after verification.')) . '</p></section>';
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Масове додавання оголошень','Bulk listing management')) . '</h3><p class="hps-muted">' . esc_html($this->t('Старі посилання Voice ADD вимкнено: вони вели в адмінку та не гарантували ізоляцію оголошень за власником. Безпечний імпорт/експорт буде доступний після завершення окремого фронтенд-модуля.','Legacy Voice ADD links are disabled because they opened wp-admin and did not guarantee strict ownership isolation. A secure front-end import/export module will be added separately.')) . '</p></section>';
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Історія оплат','Payment history')) . '</h3><div class="hps-overflow"><table class="hps-table"><thead><tr><th>' . esc_html($this->t('Дата','Date')) . '</th><th>' . esc_html($this->t('Сума','Amount')) . '</th><th>' . esc_html($this->t('Метод','Method')) . '</th><th>' . esc_html($this->t('Діє до','Expires')) . '</th></tr></thead><tbody>' . ($rows ?: '<tr><td colspan="4">' . esc_html($this->t('Оплат поки немає.','No payments recorded yet.')) . '</td></tr>') . '</tbody></table></div></section></div>';
@@ -414,13 +412,12 @@ final class HPS_Plugin {
         $items = array(
             $this->t('Заповніть дані магазину в кабінеті та завантажте логотип. Назвіть файл відповідно до логіну WordPress, наприклад username.png.','Complete your shop profile and upload a logo. Name the file after your WordPress login, for example username.png.'),
             $this->t('Після призначення ролі «Крамниця» ваші оголошення автоматично належать вашому магазину.','After the Shop role is assigned, listings you create belong to your shop automatically.'),
-            $this->t('Для масового додавання відкрийте «Імпорт / експорт» у Voice ADD for HivePress. Завантажте CSV-шаблон, відкрийте його в Excel, заповніть рядки та збережіть як CSV UTF-8.','For bulk listing creation, open “Import / Export” in Voice ADD for HivePress. Download the CSV template, open it in Excel, fill rows and save as CSV UTF-8.'),
-            $this->t('У Voice ADD виберіть режим «Додати як нові», завантажте CSV і виконайте імпорт. Перевірте прогрес та звіт про створені записи.','In Voice ADD select “Add as new”, upload the CSV and run the import. Check progress and the result report.'),
+            $this->t('Публічний каталог показує крамниці, яким адміністратор призначив відповідну роль.','The public directory displays shops approved by the administrator.'),
             $this->t('У кабінеті доступні статистика оголошень, історія оплат і дата завершення підписки. За 7 днів до завершення ми надішлемо нагадування.','Your account shows listing statistics, payment history and subscription expiry. We send a reminder 7 days before expiry.'),
         );
         $out = $this->styles() . '<div class="hps-wrap"><section class="hps-card"><h2>' . esc_html($this->t('Інструкція для крамниці','Shop instructions')) . '</h2><ol>';
         foreach ($items as $item) $out .= '<li>' . esc_html($item) . '</li>';
-        return $out . '</ol><p><a class="hps-btn" href="' . esc_url(admin_url('admin.php?page=vahp_main#va_csv')) . '">' . esc_html($this->t('Відкрити імпорт / експорт','Open import / export')) . '</a></p></section></div>';
+        return $out . '</ol><p>' . esc_html($this->t('Замовлення Нової пошти та оголошення доступні у вашому кабінеті продавця.','Nova Poshta orders and listings are available in your seller account.')) . '</p></section></div>';
     }
 
     public function listing_contacts($content) {
