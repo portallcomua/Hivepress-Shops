@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HivePress Shops
  * Description: Shop directory, seller cabinet and UA Pay Box subscription integration for HivePress.
- * Version: 1.4.2
+ * Version: 1.4.3
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -14,7 +14,7 @@
  */
 if (!defined('ABSPATH')) exit;
 
-define('HPS_VERSION', '1.4.2');
+define('HPS_VERSION', '1.4.3');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
@@ -119,12 +119,10 @@ final class HPS_Plugin {
             $role->add_cap('read');
             $role->add_cap('upload_files');
         }
-        // Shop owners do not receive Voice ADD bulk import/export access.
-        if (function_exists('vahpp_setup')) {
-            $roles = (array)get_option('vahp_allowed_roles', array('administrator','vahp_manager'));
-            $roles = array_values(array_diff($roles, array('shop')));
-            update_option('vahp_allowed_roles', $roles);
-        }
+        // Shop owners must never receive Voice ADD bulk import/export access.
+        $roles = (array)get_option('vahp_allowed_roles', array('administrator','vahp_manager'));
+        $roles = array_values(array_diff($roles, array('shop')));
+        update_option('vahp_allowed_roles', $roles);
     }
 
     public function register_shortcodes() {
