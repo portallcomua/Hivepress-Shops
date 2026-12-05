@@ -2,7 +2,7 @@
 
 WordPress plugin for the HivePress shop directory and seller cabinet.
 
-## Current version: 1.4.0
+## Current version: 1.4.1
 
 - Shop role, application, public directory and seller account.
 - Ordinary registered users can access their own seller orders; Shop role adds shop profile and directory features.
@@ -10,7 +10,9 @@ WordPress plugin for the HivePress shop directory and seller cabinet.
 - Freemius and Privat Konvert integration is managed centrally through UA Project Manager → UA Pay Box, service slug `hivepress-shops`.
 - No Freemius secrets or separate checkout URLs are stored in HivePress Shops.
 - Version is displayed in the WordPress admin menu and page headings.
-- Legacy Voice ADD CSV links are disabled because they did not enforce safe per-seller ownership.
+- Shop owners do not receive Voice ADD CSV access; bulk listing uploads are handled by the site administrator.
+- Shop role is synchronized with HivePress `hp_vendor`; expired shops are hidden from the public shop directory.
+- Buyer orders are also shown in the general seller account.
 
 ## Payments
 
@@ -24,4 +26,4 @@ The /shop-account/ page is available to registered users. All users can access t
 
 Permanent package: https://github.com/portallcomua/Hivepress-Shops/releases/latest/download/hivepress-shops.zip
 
-Note: a dedicated secure CSV import/export module inside the front-end cabinet is not yet included. The old Voice ADD admin links are intentionally not exposed.
+CSV import/export is intentionally not available to Shop users. Bulk listing creation or updates are handled by the site administrator.
