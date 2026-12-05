@@ -37,6 +37,7 @@ final class HPS_Plugin {
         add_action('init', array($this, 'maybe_upgrade'), 25);
         add_action('init', array($this, 'handle_frontend'));
         add_action('admin_menu', array($this, 'admin_menu'));
+        add_action('pre_get_posts', array($this, 'filter_shop_listings'));
         add_action('show_user_profile', array($this, 'user_profile_fields'));
         add_action('edit_user_profile', array($this, 'user_profile_fields'));
         add_action('personal_options_update', array($this, 'save_user_profile_fields'));
@@ -184,7 +185,16 @@ final class HPS_Plugin {
     private function listings_url($uid) {
         $base = get_post_type_archive_link('hp_listing');
         if (!$base) $base = home_url('/');
-        return add_query_arg('author', absint($uid), $base);
+        return add_query_arg('hps_shop', absint($uid), $base);
+    }
+
+    public function filter_shop_listings($query) {
+        if (is_admin() || !$query->is_main_query()) return;
+        $uid = isset($_GET['hps_shop']) ? absint($_GET['hps_shop']) : 0;
+        if ($uid && $query->is_post_type_archive('hp_listing')) {
+            $query->set('author', $uid);
+            $query->set('post_type', 'hp_listing');
+        }
     }
 
     private function listings_count($uid) {
@@ -349,7 +359,7 @@ final class HPS_Plugin {
         if (!$this->is_shop($uid)) {
             $listings_url = $this->listings_url($uid);
             $output = $this->styles() . '<div class="hps-wrap"><h2>' . esc_html($this->t('Мій кабінет продавця','My seller account')) . '</h2>';
-            $output .= '<section class="hps-card"><h3>' . esc_html($this->t('Мої оголошення','My listings')) . '</h3><p>' . esc_html($this->t('Керуйте своїми оголошеннями та замовленнями в одному місці.','Manage your listings and orders in one place.')) . '</p><a class="hps-btn" href="' . esc_url($listings_url) . '">' . esc_html($this->t('Переглянути мої оголошення','View my listings')) . '</a></section>';
+            $output .= '<section class="hps-card"><h3>' . esc_html($this->t('Мої оголошення','My listings')) . '</h3><p>' . esc_html($this->t('Керуйте своїми оголошеннями та замовленнями в одному місці.','Manage your listings and orders in one place.')) . '</p><a class="hps-btn" href="' . esc_url($listings_url) . '">' . esc_html($this->t('Переглянути мої оголошення','View my listings')) . '</a> <a class="hps-btn" href="' . esc_url($this->page_url('shop-application')) . '">' . esc_html($this->t('Подати заявку на Крамницю','Apply for a Shop')) . '</a></section>';
             if (shortcode_exists('ua_hpnp_seller_orders')) {
                 $output .= do_shortcode('[ua_hpnp_seller_orders]');
             } else {
@@ -467,7 +477,7 @@ final class HPS_Plugin {
             $history = get_user_meta($shop_id,'hps_payments',true);
             if (!is_array($history)) $history = array();
             $this->paybox_status($shop_id);
-            echo '<div class="wrap"><h1>' . esc_html($this->meta($shop_id,'name',$user->display_name)) . '</h1><p><a href="' . esc_url(admin_url('admin.php?page=hps-shops')) . '">' . esc_html($this->t('← До переліку крамниць','← Back to shops')) . '</a></p>';
+            echo '<div class="wrap"><h1>' . esc_html($this->meta($shop_id,'name',$user->display_name)) . ' <span style="font-size:13px;color:#646970;font-weight:400">v' . esc_html(HPS_VERSION) . '</span></h1><p><a href="' . esc_url(admin_url('admin.php?page=hps-shops')) . '">' . esc_html($this->t('← До переліку крамниць','← Back to shops')) . '</a></p>';
             echo '<div class="card" style="max-width:900px"><h2>' . esc_html($this->t('Дані крамниці','Shop details')) . '</h2><table class="widefat striped"><tbody>';
             $rows = array($this->t('Власник','Owner')=>$user->display_name,'Email'=>$user->user_email,$this->t('Телефон','Phone')=>$this->meta($shop_id,'phone','—'),$this->t('Сайт','Website')=>$this->meta($shop_id,'site','—'),$this->t('Адреса','Address')=>$this->meta($shop_id,'address','—'),$this->t('Статус заявки','Application status')=>$this->meta($shop_id,'application_status','—'),$this->t('Доступ діє до','Access expires')=>$this->meta($shop_id,'expires','—'),$this->t('Кількість оголошень','Listings')=>(string)$this->listings_count($shop_id));
             foreach ($rows as $label=>$value) echo '<tr><th style="width:220px">' . esc_html($label) . '</th><td>' . esc_html((string)$value) . '</td></tr>';
@@ -482,7 +492,7 @@ final class HPS_Plugin {
             return;
         }
         $users = get_users(array('role'=>'shop','number'=>-1,'orderby'=>'display_name','order'=>'ASC'));
-        echo '<div class="wrap"><h1>' . esc_html($this->t('Крамниці','Shops')) . '</h1><p>' . esc_html($this->t('Натисніть назву крамниці, щоб переглянути картку та історію оплат.','Select a shop name to view its details and payment history.')) . '</p>';
+        echo '<div class="wrap"><h1>' . esc_html($this->t('Крамниці','Shops')) . ' <span style="font-size:13px;color:#646970;font-weight:400">v' . esc_html(HPS_VERSION) . '</span></h1><p>' . esc_html($this->t('Натисніть назву крамниці, щоб переглянути картку та історію оплат.','Select a shop name to view its details and payment history.')) . '</p>';
         echo '<table class="widefat striped"><thead><tr><th>' . esc_html($this->t('Крамниця','Shop')) . '</th><th>' . esc_html($this->t('Власник','Owner')) . '</th><th>Email</th><th>' . esc_html($this->t('Остання оплата','Latest payment')) . '</th><th>' . esc_html($this->t('Діє до','Expires')) . '</th><th>' . esc_html($this->t('Оголошення','Listings')) . '</th></tr></thead><tbody>';
         foreach ($users as $user) {
             $history = get_user_meta($user->ID,'hps_payments',true);
