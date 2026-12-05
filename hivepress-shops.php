@@ -1263,7 +1263,7 @@ final class HPS_Plugin {
         }
         $out[] = array(
             'key'     => '__images',
-            'label'   => $this->t('Зображення / Фото (URL)', 'Images / Photos (URL)'),
+            'label'   => $this->t('Зображення / Фото (URL, шлях або ID)', 'Images / Photos (URL, path or ID)'),
             'aliases' => array('зображення', 'images', 'image', 'фото', 'картинки', 'pictures', 'img', 'фотографії', 'photo', 'photos', 'image url', 'image urls'),
         );
         return $out;
@@ -1644,16 +1644,123 @@ final class HPS_Plugin {
         }
     }
 
+    /**
+     * Resolve a local image reference only inside the configured WordPress uploads directory.
+     * Accepted examples: books/cover.jpg, upload/books/cover.jpg, uploads/books/cover.jpg,
+     * wp-content/uploads/books/cover.jpg, a filename inside uploads/books, or a same-site uploads URL.
+     */
+    private function csv_local_image_path($ref) {
+        $uploads = wp_upload_dir();
+        if (!empty($uploads['error']) || empty($uploads['basedir'])) {
+            return '';
+        }
+
+        $base = realpath($uploads['basedir']);
+        if (!$base || !is_dir($base)) {
+            return '';
+        }
+
+        $ref = trim((string) $ref, " \\t\\n\\r\\0\\x0B\\\"'");
+        $ref = rawurldecode($ref);
+        $candidate = '';
+
+        if (preg_match('#^https?://#i', $ref)) {
+            $url_host = strtolower((string) wp_parse_url($ref, PHP_URL_HOST));
+            $uploads_host = strtolower((string) wp_parse_url($uploads['baseurl'], PHP_URL_HOST));
+            $url_path = (string) wp_parse_url($ref, PHP_URL_PATH);
+            $base_path = rtrim((string) wp_parse_url($uploads['baseurl'], PHP_URL_PATH), '/');
+            if (!$url_host || $url_host !== $uploads_host || !$base_path || 0 !== strpos($url_path, $base_path . '/')) {
+                return '';
+            }
+            $relative = ltrim(substr($url_path, strlen($base_path)), '/');
+            $candidate = $base . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
+        } else {
+            $normalized = str_replace('\\\\', '/', $ref);
+            if (preg_match('#^[A-Za-z]:/#', $normalized) || (0 === strpos($normalized, '/') && !preg_match('#^/(?:wp-content/)?uploads?/#i', $normalized))) {
+                $candidate = $ref;
+            } else {
+                $relative = ltrim($normalized, '/');
+                $relative = preg_replace('#^(?:wp-content/)?uploads?/#i', '', $relative);
+                $relative = preg_replace('#^(?:\\./)+#', '', $relative);
+                if ('' === $relative || preg_match('#(^|/)\\.\\.(?:/|$)#', $relative)) {
+                    return '';
+                }
+                if (false === strpos($relative, '/')) {
+                    $relative = 'books/' . $relative;
+                }
+                $candidate = $base . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
+            }
+        }
+
+        $real = realpath($candidate);
+        $base_prefix = rtrim($base, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        if (!$real || 0 !== strpos($real, $base_prefix) || !is_file($real)) {
+            return '';
+        }
+
+        $checked = wp_check_filetype_and_ext($real, basename($real));
+        if (empty($checked['type']) || 0 !== strpos($checked['type'], 'image/')) {
+            return '';
+        }
+
+        return $real;
+    }
+
+    private function csv_attach_local_image($pid, $path) {
+        $uploads = wp_upload_dir();
+        $base = realpath($uploads['basedir']);
+        $relative = ltrim(str_replace(DIRECTORY_SEPARATOR, '/', substr($path, strlen($base))), '/');
+
+        $existing = get_posts(array(
+            'post_type'      => 'attachment',
+            'post_status'    => 'inherit',
+            'posts_per_page' => 1,
+            'fields'         => 'ids',
+            'meta_key'       => '_wp_attached_file',
+            'meta_value'     => $relative,
+            'no_found_rows'  => true,
+        ));
+        if (!empty($existing)) {
+            return (int) $existing[0];
+        }
+
+        $checked = wp_check_filetype_and_ext($path, basename($path));
+        if (empty($checked['type']) || 0 !== strpos($checked['type'], 'image/')) {
+            return 0;
+        }
+
+        $attachment_id = wp_insert_attachment(array(
+            'post_mime_type' => $checked['type'],
+            'post_title'     => sanitize_text_field(pathinfo($path, PATHINFO_FILENAME)),
+            'post_content'   => '',
+            'post_status'    => 'inherit',
+            'post_author'    => get_current_user_id(),
+        ), $path, $pid, true);
+
+        if (is_wp_error($attachment_id) || !$attachment_id) {
+            return 0;
+        }
+
+        $metadata = wp_generate_attachment_metadata($attachment_id, $path);
+        if (is_array($metadata)) {
+            wp_update_attachment_metadata($attachment_id, $metadata);
+        }
+
+        return (int) $attachment_id;
+    }
+
     private function csv_sideload_images($pid, array $urls, array &$warnings) {
         require_once ABSPATH . 'wp-admin/includes/file.php';
         require_once ABSPATH . 'wp-admin/includes/media.php';
         require_once ABSPATH . 'wp-admin/includes/image.php';
+
         $ids = array();
         foreach (array_slice($urls, 0, 8) as $ref) {
-            $ref = trim((string) $ref, " \t\n\r\0\x0B\"'");
+            $ref = trim((string) $ref, " \\t\\n\\r\\0\\x0B\\\"'");
             if ('' === $ref) {
                 continue;
             }
+
             if (ctype_digit($ref)) {
                 $att = get_post(absint($ref));
                 if ($att && 'attachment' === $att->post_type && ((int) $att->post_author === get_current_user_id() || (int) $att->post_parent === $pid)) {
@@ -1661,10 +1768,24 @@ final class HPS_Plugin {
                     continue;
                 }
             }
-            if (!preg_match('#^https?://#i', $ref)) {
-                $warnings[] = $this->t('Пропущено некоректне посилання на фото: ', 'Skipped invalid image reference: ') . $ref;
+
+            // Local files in uploads/books are attached directly; no HTTP download is needed.
+            $local_path = $this->csv_local_image_path($ref);
+            if ($local_path) {
+                $aid = $this->csv_attach_local_image($pid, $local_path);
+                if ($aid) {
+                    $ids[] = $aid;
+                } else {
+                    $warnings[] = $this->t('Не вдалося додати локальне фото: ', 'Could not attach local image: ') . $ref;
+                }
                 continue;
             }
+
+            if (!preg_match('#^https?://#i', $ref)) {
+                $warnings[] = $this->t('Не знайдено фото в uploads або некоректне посилання: ', 'Image not found in uploads or invalid reference: ') . $ref;
+                continue;
+            }
+
             $url = esc_url_raw($ref);
             $aid = $url ? media_sideload_image($url, $pid, null, 'id') : new WP_Error('bad_url', 'Invalid URL');
             if (!is_wp_error($aid) && $aid) {
@@ -1673,6 +1794,7 @@ final class HPS_Plugin {
                 $warnings[] = $this->t('Не вдалося завантажити фото: ', 'Could not download image: ') . $ref;
             }
         }
+
         $ids = array_values(array_unique(array_filter(array_map('absint', $ids))));
         if ($ids) {
             set_post_thumbnail($pid, $ids[0]);
