@@ -2,7 +2,7 @@
 
 WordPress plugin for the HivePress shop directory and seller cabinet.
 
-## Current version: 1.4.2
+## Current version: 1.4.3
 
 - Shop role, application, public directory and seller account.
 - Ordinary registered users can access their own seller orders; Shop role adds shop profile and directory features.
