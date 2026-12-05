@@ -31,7 +31,7 @@ The public directory supports table and card layouts. Logo opens the shop listin
 
 ## Seller cabinet
 
-The cabinet allows shop profile editing and displays listing count, listing link, payment history, subscription expiry, renewal methods, CSV import/export and instructions. When UA HP Nova Poshta is active, the cabinet also embeds the seller's own delivery orders, buyer contacts, destination details, TTN number and live tracking status. CSV template download calls the Voice ADD CSV template endpoint directly.
+The cabinet allows shop profile editing and displays listing count, listing link, payment history, subscription expiry, renewal methods, CSV import/export and instructions. When UA HP Nova Poshta is active, the cabinet also embeds the seller's own delivery orders, buyer contacts, destination details, TTN number and live tracking status. The same `/shop-account/` page is also available to every registered user: ordinary users see their own listings and their own Nova Poshta seller orders without needing the Shop role. Shop-only profile, subscription and directory features remain restricted to the Shop role. CSV template download calls the Voice ADD CSV template endpoint directly.
 
 ## Payments and renewals
 
