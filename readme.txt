@@ -4,11 +4,11 @@ Tags: hivepress, shops, seller, csv, import, directory
 Requires at least: 6.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.5.1
+Stable tag: 1.6.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-HivePress shop directory, application workflow, seller cabinet and frontend CSV import/export.
+HivePress shop directory, application workflow, shop cabinet, payment history, subscription expiry notices and automatic listing activation management.
 
 == Description ==
 
@@ -19,6 +19,14 @@ HivePress shop directory, application workflow, seller cabinet and frontend CSV 
 * Both ordinary sellers and shops see their Nova Poshta orders inside `/shop-account/`.
 
 == Changelog ==
+
+= 1.6.1 =
+* Add a visible shop cabinet link to site navigation for logged-in shop owners.
+* Add cabinet shortcuts to the Excel template and payment history, including the paid period.
+* Allow administrators to preview a selected shop account.
+* Send an expiry reminder approximately one week before the paid service ends and an expiry notice when it ends.
+* Deactivate published shop listings on the expiry date and reactivate only listings automatically deactivated by this plugin after renewal.
+* Keep shop listings synchronized with the paid service status when the cabinet is opened.
 
 = 1.5.1 =
 * Import photos directly from local files in wp-content/uploads/books without HTTP sideloading.
