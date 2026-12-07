@@ -856,7 +856,7 @@ final class HPS_Plugin {
             wp_die(esc_html($this->t('Не вдалося створити тимчасовий файл.', 'Could not create a temporary file.')));
         }
         $zip = new ZipArchive();
-        if (true !== $zip->open($tmp, ZipArchive::OVERWRITE)) {
+        if (true !== $zip->open($tmp, ZipArchive::CREATE | ZipArchive::OVERWRITE)) {
             @unlink($tmp);
             wp_die(esc_html($this->t('Не вдалося сформувати Excel-файл.', 'Could not build the Excel file.')));
         }
@@ -965,9 +965,11 @@ final class HPS_Plugin {
             array($this->page_url('my-orders'), $this->t('Сторінка моїх замовлень', 'My orders page')),
         );
         foreach ($account_links as $account_link) {
-            echo '<a class="hps-btn hps-btn--secondary" href="' . esc_url($account_link[0]) . '">' . esc_html($account_link[1]) . '</a>';
+            $tab_target = ('#hps-seller-orders' === $account_link[0]) ? 'seller-orders' : (('#hps-buyer-orders' === $account_link[0]) ? 'buyer-orders' : '');
+            echo '<a class="hps-btn hps-btn--secondary"' . ($tab_target ? ' data-hps-open-tab="' . esc_attr($tab_target) . '"' : '') . ' href="' . esc_url($account_link[0]) . '">' . esc_html($account_link[1]) . '</a>';
         }
         echo '</div></section>';
+        echo '<script>(function(){document.querySelectorAll("[data-hps-open-tab]").forEach(function(link){link.addEventListener("click",function(event){var target=this.getAttribute("data-hps-open-tab"),button=document.querySelector("[data-hps-tab=\"" + target + "\"]");if(button){event.preventDefault();button.click();var panel=document.querySelector("[data-hps-tabpanel=\"" + target + "\"]");if(panel){panel.scrollIntoView({behavior:"smooth",block:"start"});}}});});})();</script>';
         if (isset($_GET['hps_saved'])) {
             echo $this->notice($this->t('Дані оновлено.', 'Details updated.'));
         }
@@ -1000,12 +1002,12 @@ final class HPS_Plugin {
         echo '<button type="button" class="hps-tab is-active" data-hps-tab="seller-orders">' . esc_html($this->t('Замовлення покупців (Продавець)', 'Seller orders (Nova Poshta)')) . '</button>';
         echo '<button type="button" class="hps-tab" data-hps-tab="buyer-orders">' . esc_html($this->t('Мої покупки', 'My purchases')) . '</button>';
         echo '</div>';
-        echo '<div data-hps-tabpanel="seller-orders">';
+        echo '<div id="hps-seller-orders" data-hps-tabpanel="seller-orders">';
         if (shortcode_exists('ua_hpnp_seller_orders')) {
             echo do_shortcode('[ua_hpnp_seller_orders]');
         }
         echo '</div>';
-        echo '<div data-hps-tabpanel="buyer-orders" hidden>';
+        echo '<div id="hps-buyer-orders" data-hps-tabpanel="buyer-orders" hidden>';
         if (shortcode_exists('ua_hpnp_buyer_orders')) {
             echo do_shortcode('[ua_hpnp_buyer_orders]');
         }
