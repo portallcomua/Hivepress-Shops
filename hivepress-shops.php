@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: HivePress Shops
- * Description: Shop directory, application workflow, seller cabinet, UA Pay Box subscriptions and frontend CSV import/export for HivePress.
- * Version: 1.5.1
+ * Description: Shop directory, application workflow, seller cabinet, UA Pay Box subscriptions and seller account navigation for HivePress.
+ * Version: 1.6.0
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('HPS_VERSION', '1.5.1');
+define('HPS_VERSION', '1.6.0');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
@@ -66,6 +66,7 @@ final class HPS_Plugin {
         add_action('admin_post_hps_save_shop', array($this, 'save_shop_admin'));
         add_action('admin_post_hps_manual_payment', array($this, 'manual_payment'));
         add_action('admin_post_hps_sync_pages', array($this, 'sync_pages_admin'));
+        add_action('admin_post_hps_download_template', array($this, 'download_xlsx_template'));
 
         add_action('wp_ajax_hps_csv_export', array($this, 'ajax_csv_export'));
         add_action('wp_ajax_hps_csv_export_batch', array($this, 'ajax_csv_export_batch'));
@@ -781,6 +782,117 @@ final class HPS_Plugin {
         return is_array($state) ? $state : array();
     }
 
+    public function download_xlsx_template() {
+        if (!is_user_logged_in() || (!$this->is_shop() && !$this->can_manage())) {
+            wp_die(esc_html($this->t('Доступ заборонено.', 'Access denied.')), '', array('response' => 403));
+        }
+        check_admin_referer('hps_download_template');
+        if (!class_exists('ZipArchive')) {
+            wp_die(esc_html($this->t('На сервері не доступний модуль ZIP, необхідний для створення Excel-файлу. Зверніться до адміністратора сайту.', 'The server ZIP extension required to create the Excel file is unavailable. Contact the site administrator.')));
+        }
+
+        $columns = $this->csv_columns();
+        $headers = array();
+        $sample = array();
+        foreach ($columns as $column) {
+            $headers[] = (string) $column[0];
+            $key = (string) $column[1];
+            if ('title' === $key) {
+                $sample[] = $this->t('Приклад назви товару', 'Example product title');
+            } elseif ('category' === $key) {
+                $sample[] = $this->t('Книги', 'Books');
+            } elseif ('description' === $key) {
+                $sample[] = $this->t('Приклад опису товару', 'Example product description');
+            } elseif ('__price' === $key) {
+                $sample[] = '100';
+            } elseif ('__images' === $key) {
+                $sample[] = 'https://example.com/uploads/book-cover.jpg';
+            } else {
+                $sample[] = '';
+            }
+        }
+
+        $cell = function($reference, $value) {
+            return '<c r="' . $reference . '" t="inlineStr"><is><t xml:space="preserve">' . htmlspecialchars((string) $value, ENT_XML1 | ENT_COMPAT, 'UTF-8') . '</t></is></c>';
+        };
+        $column_name = function($number) {
+            $name = '';
+            while ($number > 0) {
+                $remainder = ($number - 1) % 26;
+                $name = chr(65 + $remainder) . $name;
+                $number = (int) floor(($number - 1) / 26);
+            }
+            return $name;
+        };
+        $sheet_rows = '';
+        foreach (array($headers, $sample) as $row_index => $row_values) {
+            $row_number = $row_index + 1;
+            $cells = '';
+            foreach ($row_values as $index => $value) {
+                $cells .= $cell($column_name($index + 1) . $row_number, $value);
+            }
+            $sheet_rows .= '<row r="' . $row_number . '">' . $cells . '</row>';
+        }
+        $sheet1 = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            . '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' . $sheet_rows . '</sheetData></worksheet>';
+
+        $notes = array(
+            $this->t('ІНСТРУКЦІЯ ДО ЗАПОВНЕННЯ', 'INSTRUCTIONS'),
+            $this->t('Заповнюйте один рядок на один товар. Рядок із прикладом можна замінити своїми даними.', 'Use one row per product. Replace the example row with your own data.'),
+            $this->t('Не змінюйте назви колонок. Зайві колонки можна залишити порожніми.', 'Do not change column headers. Unused columns may be left blank.'),
+            $this->t('Для кількох зображень у колонці «Зображення» розділяйте URL або шляхи символом |.', 'For multiple images in the Images column, separate URLs or paths with |.'),
+            $this->t('Після заповнення передайте файл адміністратору BookMarket. Імпорт виконує адміністратор.', 'After filling in the file, send it to the BookMarket administrator. The administrator performs the import.'),
+            $this->t('Не додавайте формули та макроси. Використовуйте звичайний текст і числа.', 'Do not add formulas or macros. Use plain text and numbers.'),
+        );
+        $note_rows = '';
+        foreach ($notes as $i => $note) {
+            $note_rows .= '<row r="' . ($i + 1) . '">' . $cell('A' . ($i + 1), $note) . '</row>';
+        }
+        $sheet2 = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            . '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' . $note_rows . '</sheetData></worksheet>';
+
+        $tmp = wp_tempnam('hps-template.xlsx');
+        if (!$tmp) {
+            wp_die(esc_html($this->t('Не вдалося створити тимчасовий файл.', 'Could not create a temporary file.')));
+        }
+        $zip = new ZipArchive();
+        if (true !== $zip->open($tmp, ZipArchive::OVERWRITE)) {
+            @unlink($tmp);
+            wp_die(esc_html($this->t('Не вдалося сформувати Excel-файл.', 'Could not build the Excel file.')));
+        }
+        $zip->addFromString('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            . '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            . '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            . '<Default Extension="xml" ContentType="application/xml"/>'
+            . '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            . '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            . '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            . '</Types>');
+        $zip->addFromString('_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            . '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+            . '</Relationships>');
+        $zip->addFromString('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            . '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            . '<sheets><sheet name="Товари" sheetId="1" r:id="rId1"/><sheet name="Інструкція" sheetId="2" r:id="rId2"/></sheets></workbook>');
+        $zip->addFromString('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            . '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            . '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+            . '</Relationships>');
+        $zip->addFromString('xl/worksheets/sheet1.xml', $sheet1);
+        $zip->addFromString('xl/worksheets/sheet2.xml', $sheet2);
+        $zip->close();
+
+        nocache_headers();
+        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        header('Content-Disposition: attachment; filename="bookmarket-shop-template.xlsx"');
+        header('Content-Length: ' . filesize($tmp));
+        readfile($tmp);
+        @unlink($tmp);
+        exit;
+    }
+
     public function account() {
         $this->enqueue_front_assets_now();
         if (!is_user_logged_in()) {
@@ -808,14 +920,14 @@ final class HPS_Plugin {
             echo '</section></div>';
 
             echo '<div class="hps-tabs"><button type="button" class="hps-tab is-active" data-hps-tab="seller-orders">' . esc_html($this->t('Замовлення моїх товарів (Продавець)', 'Incoming seller orders')) . '</button><button type="button" class="hps-tab" data-hps-tab="buyer-orders">' . esc_html($this->t('Мої покупки (Нова пошта)', 'My purchases (Nova Poshta)')) . '</button></div>';
-            echo '<div data-hps-tabpanel="seller-orders">';
+            echo '<div id="hps-seller-orders" data-hps-tabpanel="seller-orders">';
             if (shortcode_exists('ua_hpnp_seller_orders')) {
                 echo do_shortcode('[ua_hpnp_seller_orders]');
             } else {
                 echo '<section class="hps-card"><p>' . esc_html($this->t('Активуйте плагін UA HP Nova Poshta для прийому замовлень.', 'Activate UA HP Nova Poshta to manage orders.')) . '</p></section>';
             }
             echo '</div>';
-            echo '<div data-hps-tabpanel="buyer-orders" hidden>';
+            echo '<div id="hps-buyer-orders" data-hps-tabpanel="buyer-orders" hidden>';
             if (shortcode_exists('ua_hpnp_buyer_orders')) {
                 echo do_shortcode('[ua_hpnp_buyer_orders]');
             }
@@ -842,6 +954,20 @@ final class HPS_Plugin {
 
         ob_start();
         echo '<div class="hps-wrap"><h2>' . esc_html($this->t('Кабінет крамниці', 'Shop account')) . '</h2>';
+        echo '<section class="hps-card"><h3>' . esc_html($this->t('Розділи кабінету', 'Account sections')) . '</h3><div class="hps-actions">';
+        $account_links = array(
+            array($this->page_url('shop-application'), $this->t('Профіль крамниці', 'Shop profile')),
+            array($listings_url, $this->t('Мої оголошення', 'My listings')),
+            array('#hps-seller-orders', $this->t('Замовлення покупців', 'Seller orders')),
+            array('#hps-buyer-orders', $this->t('Мої покупки', 'My purchases')),
+            array($this->page_url('shops'), $this->t('Каталог крамниць', 'Shop directory')),
+            array($this->page_url('shop-instructions'), $this->t('Інструкція', 'Instructions')),
+            array($this->page_url('my-orders'), $this->t('Сторінка моїх замовлень', 'My orders page')),
+        );
+        foreach ($account_links as $account_link) {
+            echo '<a class="hps-btn hps-btn--secondary" href="' . esc_url($account_link[0]) . '">' . esc_html($account_link[1]) . '</a>';
+        }
+        echo '</div></section>';
         if (isset($_GET['hps_saved'])) {
             echo $this->notice($this->t('Дані оновлено.', 'Details updated.'));
         }
@@ -885,8 +1011,14 @@ final class HPS_Plugin {
         }
         echo '</div>';
 
-        // Embedded Frontend CSV Import / Export Module (strictly scoped to current shop user)
-        echo $this->render_shop_csv_block();
+        // Sellers receive a real Excel template; bulk import remains administrator-managed.
+        $template_url = wp_nonce_url(
+            add_query_arg('action', 'hps_download_template', admin_url('admin-post.php')),
+            'hps_download_template'
+        );
+        echo '<section class="hps-card"><h3>' . esc_html($this->t('Шаблон для додавання товарів', 'Product import template')) . '</h3>';
+        echo '<p class="hps-muted">' . esc_html($this->t('Завантажте Excel-файл, заповніть дані товарів і передайте його адміністратору для імпорту. Самостійне завантаження та масовий імпорт у кабінеті крамниці недоступні.', 'Download the Excel file, fill in your products and send it to the administrator for import. Uploading and bulk importing from the shop account are not available.')) . '</p>';
+        echo '<a class="hps-btn" href="' . esc_url($template_url) . '">' . esc_html($this->t('Завантажити Excel-шаблон (.xlsx)', 'Download Excel template (.xlsx)')) . '</a></section>';
 
         // Renew Shop Card
         echo '<section class="hps-card"><h3>' . esc_html($this->t('Продовжити крамницю', 'Renew shop')) . '</h3>';
@@ -981,7 +1113,7 @@ final class HPS_Plugin {
             $this->t('Зареєструйтесь на сайті як звичайний користувач.', 'Register on the site as a regular user.'),
             $this->t('Заповніть форму на сторінці «Заявка на створення крамниці»: назва, сайт, email, телефон, адреса, логотип та короткий опис до 300 символів.', 'Submit the shop application form: shop name, website, contact email, phone, address, logo and short description (up to 300 characters).'),
             $this->t('Після перевірки та призначення ролі «Крамниця» адміністратором ваш магазин зʼявиться у каталозі, а на оголошеннях відображатимуться контакти крамниці.', 'Once approved and assigned the Shop role by the administrator, your shop appears in the public directory and displays contacts on listings.'),
-            $this->t('У кабінеті крамниці ви бачите замовлення Нової пошти, історію оплат, термін дії та можете завантажити примірник CSV або масово імпортувати оголошення.', 'In your Shop Cabinet you can manage Nova Poshta orders, subscription status, and download CSV samples or import listings in bulk.'),
+            $this->t('У кабінеті крамниці доступні профіль, оголошення, замовлення покупців, ваші покупки, каталог та історія оплат. Для додавання товарів завантажте Excel-шаблон, заповніть його та передайте адміністратору — масовий імпорт виконує адміністратор.', 'The Shop Cabinet provides your profile, listings, customer orders, purchases, directory and payment history. To add products, download and fill in the Excel template, then send it to the administrator — bulk import is performed by the administrator.'),
             $this->t('Змінювати контакти, опис, назву і логотип ви можете самостійно у будь-який час через сторінку «Заявка на створення крамниці».', 'You can update your shop contacts, description, name and logo anytime via the shop application page.'),
         );
         $out = '<div class="hps-wrap"><section class="hps-card"><h2>' . esc_html($this->t('Інструкція для крамниці', 'Shop instructions')) . '</h2><ol>';
@@ -2413,7 +2545,7 @@ final class HPS_Plugin {
             'version'       => $release ? $release['version'] : HPS_VERSION,
             'download_link' => $release ? $release['package'] : 'https://github.com/' . HPS_REPO . '/releases/latest/download/hivepress-shops.zip',
             'homepage'      => 'https://github.com/' . HPS_REPO,
-            'sections'      => array('description' => $this->t('Каталог крамниць, заявка на роль, кабінет і фронтенд-імпорт CSV для HivePress.', 'Shop directory, application workflow, seller cabinet and frontend CSV import/export for HivePress.')),
+            'sections'      => array('description' => $this->t('Каталог крамниць, заявка на роль і кабінет продавця HivePress.', 'Shop directory, application workflow and seller account for HivePress.')),
         );
     }
 
