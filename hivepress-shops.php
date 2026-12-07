@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HivePress Shops
  * Description: Shop directory, application workflow, seller cabinet, UA Pay Box subscriptions and seller account navigation for HivePress.
- * Version: 1.6.0
+ * Version: 1.6.1
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('HPS_VERSION', '1.6.0');
+define('HPS_VERSION', '1.6.1');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
@@ -56,6 +56,7 @@ final class HPS_Plugin {
         add_action('wp_enqueue_scripts', array($this, 'enqueue_front_assets'));
         add_action('admin_menu', array($this, 'admin_menu'));
         add_filter('plugin_action_links_' . HPS_BASENAME, array($this, 'plugin_links'));
+        add_filter('wp_nav_menu_items', array($this, 'shop_account_menu_link'), 20, 2);
         add_action('pre_get_posts', array($this, 'filter_shop_listings'));
         add_filter('hivepress/v1/templates/listings_view_page', array($this, 'inject_shop_archive_banner'), 20);
 
@@ -102,7 +103,29 @@ final class HPS_Plugin {
             return true;
         }
         $today = current_time('Y-m-d');
-        return $end >= $today;
+        return $end > $today;
+    }
+
+    public function shop_account_menu_link($items, $args) {
+        if (!is_user_logged_in() || !$this->is_shop(get_current_user_id())) { return $items; }
+        $url = $this->page_url('shop-account');
+        if (false !== strpos((string) $items, esc_url($url))) { return $items; }
+        return $items . '<li class="menu-item hps-shop-account-menu"><a href="' . esc_url($url) . '">' . esc_html($this->t('Кабінет крамниці', 'Shop account')) . '</a></li>';
+    }
+
+    private function set_shop_listings_active($uid, $active) {
+        if (!post_type_exists('hp_listing')) { return; }
+        $ids = get_posts(array('post_type' => 'hp_listing', 'post_status' => array('publish', 'draft', 'pending', 'private'), 'author' => absint($uid), 'posts_per_page' => -1, 'fields' => 'ids', 'suppress_filters' => true, 'no_found_rows' => true));
+        foreach ($ids as $listing_id) {
+            if (!$active && 'publish' === get_post_status($listing_id)) {
+                update_post_meta($listing_id, '_hps_expired_shop_previous_status', 'publish');
+                wp_update_post(array('ID' => $listing_id, 'post_status' => 'draft'));
+            } elseif ($active) {
+                $previous = get_post_meta($listing_id, '_hps_expired_shop_previous_status', true);
+                if ('publish' === $previous && 'draft' === get_post_status($listing_id)) { wp_update_post(array('ID' => $listing_id, 'post_status' => 'publish')); }
+                if ($previous) { delete_post_meta($listing_id, '_hps_expired_shop_previous_status'); }
+            }
+        }
     }
 
     private function can_manage() {
@@ -901,6 +924,10 @@ final class HPS_Plugin {
         }
 
         $uid = get_current_user_id();
+        if ($this->can_manage() && !empty($_GET['hps_preview_shop'])) {
+            $preview_uid = absint($_GET['hps_preview_shop']);
+            if ($preview_uid && $this->is_shop($preview_uid)) { $uid = $preview_uid; }
+        }
         $count = $this->listings_count($uid);
         $listings_url = $this->listings_url($uid);
 
@@ -958,6 +985,7 @@ final class HPS_Plugin {
         }
 
         $this->paybox_status($uid);
+        $this->set_shop_listings_active($uid, $this->is_shop_active($uid));
         $end = (string) $this->meta($uid, 'expires');
         $today = current_time('Y-m-d');
         $is_expired = ('' !== $end && $end < $today);
@@ -969,7 +997,11 @@ final class HPS_Plugin {
         }
         $rows = '';
         foreach (array_reverse($history) as $payment) {
-            $rows .= '<tr><td>' . esc_html($payment['date'] ?? '') . '</td><td>' . esc_html($payment['amount'] ?? '') . '</td><td>' . esc_html($this->method_label($payment['method'] ?? '')) . '</td><td>' . esc_html($payment['until'] ?? '') . '</td></tr>';
+            $period = '—';
+            $paid_from = isset($payment['date']) ? strtotime($payment['date']) : false;
+            $paid_until = isset($payment['until']) ? strtotime($payment['until']) : false;
+            if ($paid_from && $paid_until && $paid_until >= $paid_from) { $period = (string) (1 + (int) floor(($paid_until - $paid_from) / DAY_IN_SECONDS)) . ' ' . $this->t('дн.', 'days'); }
+            $rows .= '<tr><td>' . esc_html($payment['date'] ?? '') . '</td><td>' . esc_html($payment['amount'] ?? '') . '</td><td>' . esc_html($this->method_label($payment['method'] ?? '')) . '</td><td>' . esc_html($period) . '</td><td>' . esc_html($payment['until'] ?? '') . '</td></tr>';
         }
         $freemius_url = $this->freemius_checkout_url($uid);
         $privat_url = $this->privat_checkout_url();
@@ -985,6 +1017,8 @@ final class HPS_Plugin {
             array($this->page_url('shops'), $this->t('Каталог крамниць', 'Shop directory')),
             array($this->page_url('shop-instructions'), $this->t('Інструкція', 'Instructions')),
             array($this->page_url('my-orders'), $this->t('Сторінка моїх замовлень', 'My orders page')),
+            array('#hps-template-download', $this->t('Excel-шаблон товарів', 'Product Excel template')),
+            array('#hps-payment-history', $this->t('Баланс та історія оплат', 'Payments and history')),
         );
         $extra_page_ids = get_option('hps_extra_page_ids', array());
         foreach (array('rules' => $this->t('Правила сайту', 'Site rules'), 'contacts' => $this->t('Контакти / Підтримка', 'Contacts / Support')) as $extra_key => $extra_label) {
@@ -1047,7 +1081,7 @@ final class HPS_Plugin {
             add_query_arg('action', 'hps_download_template', admin_url('admin-post.php')),
             'hps_download_template'
         );
-        echo '<section class="hps-card"><h3>' . esc_html($this->t('Шаблон для додавання товарів', 'Product import template')) . '</h3>';
+        echo '<section class="hps-card" id="hps-template-download"><h3>' . esc_html($this->t('Шаблон для додавання товарів', 'Product import template')) . '</h3>';
         echo '<p class="hps-muted">' . esc_html($this->t('Завантажте Excel-файл, заповніть дані товарів і передайте його адміністратору для імпорту. Самостійне завантаження та масовий імпорт у кабінеті крамниці недоступні.', 'Download the Excel file, fill in your products and send it to the administrator for import. Uploading and bulk importing from the shop account are not available.')) . '</p>';
         echo '<a class="hps-btn" href="' . esc_url($template_url) . '">' . esc_html($this->t('Завантажити Excel-шаблон (.xlsx)', 'Download Excel template (.xlsx)')) . '</a></section>';
 
@@ -1069,7 +1103,7 @@ final class HPS_Plugin {
         echo '</section>';
 
         // Payment history
-        echo '<section class="hps-card"><h3>' . esc_html($this->t('Історія оплат', 'Payment history')) . '</h3><div class="hps-overflow"><table class="hps-table"><thead><tr><th>' . esc_html($this->t('Дата', 'Date')) . '</th><th>' . esc_html($this->t('Сума', 'Amount')) . '</th><th>' . esc_html($this->t('Метод', 'Method')) . '</th><th>' . esc_html($this->t('Діє до', 'Expires')) . '</th></tr></thead><tbody>' . ($rows ?: '<tr><td colspan="4">' . esc_html($this->t('Оплат поки немає.', 'No payments recorded yet.')) . '</td></tr>') . '</tbody></table></div></section>';
+        echo '<section class="hps-card" id="hps-payment-history"><h3>' . esc_html($this->t('Баланс та історія оплат', 'Payments and history')) . '</h3><div class="hps-overflow"><table class="hps-table"><thead><tr><th>' . esc_html($this->t('Дата', 'Date')) . '</th><th>' . esc_html($this->t('Сума', 'Amount')) . '</th><th>' . esc_html($this->t('Метод', 'Method')) . '</th><th>' . esc_html($this->t('Оплачений термін', 'Paid period')) . '</th><th>' . esc_html($this->t('Діє до', 'Expires')) . '</th></tr></thead><tbody>' . ($rows ?: '<tr><td colspan="5">' . esc_html($this->t('Оплат поки немає.', 'No payments recorded yet.')) . '</td></tr>') . '</tbody></table></div></section>';
         echo '</div>';
         return ob_get_clean();
     }
@@ -1239,15 +1273,35 @@ final class HPS_Plugin {
             $this->paybox_status($user->ID);
             $end = (string) $this->meta($user->ID, 'expires');
             if (!$end) {
+                $this->set_shop_listings_active($user->ID, true);
+                delete_user_meta($user->ID, 'hps_service_status');
                 continue;
             }
             $diff = (int) floor((strtotime($end) - strtotime($today)) / DAY_IN_SECONDS);
-            $key = 'hps_expiry_notice_' . $end;
-            if (7 === $diff && !get_user_meta($user->ID, $key, true) && is_email($user->user_email)) {
-                $subject = $this->t('Термін дії крамниці закінчується через 7 днів', 'Your shop subscription expires in 7 days');
-                $body = $this->t('Вітаємо! Термін дії вашої крамниці завершується через 7 днів. Продовжіть підписку в кабінеті: ', 'Hello! Your shop subscription expires in 7 days. Renew it in your account: ') . $this->page_url('shop-account');
-                wp_mail($user->user_email, $subject, $body);
-                update_user_meta($user->ID, $key, 1);
+            $notice_key = 'hps_expiry_notice_' . $end;
+            if ($diff <= 7 && $diff > 0 && !get_user_meta($user->ID, $notice_key, true)) {
+                if (is_email($user->user_email)) {
+                    $subject = $this->t('Термін дії крамниці закінчується через тиждень', 'Your shop service expires in one week');
+                    $body = $this->t('Нагадуємо: через тиждень завершується оплачений термін послуги крамниці. Щоб оголошення залишалися активними, продовжіть послугу в кабінеті: ', 'Reminder: your paid shop service expires in one week. Renew it to keep your listings active: ') . $this->page_url('shop-account');
+                    wp_mail($user->user_email, $subject, $body);
+                }
+                update_user_meta($user->ID, $notice_key, 1);
+            }
+            if ($diff <= 0) {
+                $this->set_shop_listings_active($user->ID, false);
+                update_user_meta($user->ID, 'hps_service_status', 'expired');
+                $expired_key = 'hps_expired_notice_' . $end;
+                if (!get_user_meta($user->ID, $expired_key, true)) {
+                    if (is_email($user->user_email)) {
+                        $subject = $this->t('Послугу крамниці припинено', 'Your shop service has expired');
+                        $body = $this->t('Оплачений термін послуги крамниці завершився. Оголошення деактивовано. Після продовження послуги вони будуть автоматично активовані знову. Продовжити: ', 'Your paid shop service has ended and your listings have been deactivated. They will be reactivated after renewal. Renew here: ') . $this->page_url('shop-account');
+                        wp_mail($user->user_email, $subject, $body);
+                    }
+                    update_user_meta($user->ID, $expired_key, 1);
+                }
+            } else {
+                $this->set_shop_listings_active($user->ID, true);
+                delete_user_meta($user->ID, 'hps_service_status');
             }
         }
     }
@@ -2193,7 +2247,8 @@ final class HPS_Plugin {
             foreach ($rows as $label => $value) {
                 echo '<tr><th style="width:220px">' . esc_html($label) . '</th><td>' . esc_html((string) $value) . '</td></tr>';
             }
-            echo '</tbody></table><p style="margin-top:12px"><a class="button button-primary" href="' . esc_url(get_edit_user_link($shop_id)) . '">' . esc_html($this->t('Редагувати профіль / роль / термін', 'Edit user / role / expiry')) . '</a> <a class="button" href="' . esc_url($this->listings_url($shop_id)) . '" target="_blank" rel="noopener">' . esc_html($this->t('Переглянути оголошення', 'View listings')) . '</a></p></div>';
+            $preview_url = add_query_arg('hps_preview_shop', $shop_id, $this->page_url('shop-account'));
+            echo '</tbody></table><p style="margin-top:12px"><a class="button button-primary" href="' . esc_url(get_edit_user_link($shop_id)) . '">' . esc_html($this->t('Редагувати профіль / роль / термін', 'Edit user / role / expiry')) . '</a> <a class="button" href="' . esc_url($this->listings_url($shop_id)) . '" target="_blank" rel="noopener">' . esc_html($this->t('Переглянути оголошення', 'View listings')) . '</a> <a class="button" href="' . esc_url($preview_url) . '" target="_blank" rel="noopener">' . esc_html($this->t('Переглянути кабінет крамниці', 'Preview shop account')) . '</a></p></div>';
             echo '<h2>' . esc_html($this->t('Історія оплат', 'Payment history')) . '</h2>';
             if ($history) {
                 echo '<table class="widefat striped" style="max-width:1100px"><thead><tr><th>' . esc_html($this->t('Сума', 'Amount')) . '</th><th>' . esc_html($this->t('Дата оплати', 'Payment date')) . '</th><th>' . esc_html($this->t('Спосіб оплати', 'Payment method')) . '</th><th>' . esc_html($this->t('Період до', 'Paid until')) . '</th><th>Ref</th></tr></thead><tbody>';
@@ -2297,9 +2352,13 @@ final class HPS_Plugin {
         echo '<tr><th>' . esc_html($this->t('Продовжити до дати', 'Paid until')) . '</th><td><input type="date" name="hps_payment[until]" value="' . esc_attr($this->meta($user->ID, 'expires')) . '"></td></tr>';
         echo '</table>';
         if ($history) {
-            echo '<h3>' . esc_html($this->t('Історія оплат', 'Payment history')) . '</h3><table class="widefat striped" style="max-width:900px"><tr><th>' . esc_html($this->t('Дата', 'Date')) . '</th><th>' . esc_html($this->t('Сума', 'Amount')) . '</th><th>' . esc_html($this->t('Метод', 'Method')) . '</th><th>' . esc_html($this->t('Діє до', 'Expires')) . '</th></tr>';
+            echo '<h3>' . esc_html($this->t('Історія оплат', 'Payment history')) . '</h3><table class="widefat striped" style="max-width:900px"><tr><th>' . esc_html($this->t('Дата', 'Date')) . '</th><th>' . esc_html($this->t('Сума', 'Amount')) . '</th><th>' . esc_html($this->t('Метод', 'Method')) . '</th><th>' . esc_html($this->t('Оплачений термін', 'Paid period')) . '</th><th>' . esc_html($this->t('Діє до', 'Expires')) . '</th></tr>';
             foreach (array_reverse($history) as $p) {
-                echo '<tr><td>' . esc_html($p['date'] ?? '') . '</td><td>' . esc_html($p['amount'] ?? '') . '</td><td>' . esc_html($this->method_label($p['method'] ?? '')) . '</td><td>' . esc_html($p['until'] ?? '') . '</td></tr>';
+                $period = '—';
+                $from_ts = isset($p['date']) ? strtotime($p['date']) : false;
+                $until_ts = isset($p['until']) ? strtotime($p['until']) : false;
+                if ($from_ts && $until_ts && $until_ts >= $from_ts) { $period = (string) (1 + (int) floor(($until_ts - $from_ts) / DAY_IN_SECONDS)) . ' ' . $this->t('дн.', 'days'); }
+                echo '<tr><td>' . esc_html($p['date'] ?? '') . '</td><td>' . esc_html($p['amount'] ?? '') . '</td><td>' . esc_html($this->method_label($p['method'] ?? '')) . '</td><td>' . esc_html($period) . '</td><td>' . esc_html($p['until'] ?? '') . '</td></tr>';
             }
             echo '</table>';
         }
@@ -2368,6 +2427,8 @@ final class HPS_Plugin {
                     if ($until) {
                         update_user_meta($uid, 'hps_expires', $until);
                     }
+                    $this->set_shop_listings_active($uid, true);
+                    delete_user_meta($uid, 'hps_service_status');
                     update_user_meta($uid, 'hps_application_status', 'approved');
                     $payment_recorded = true;
                 }
@@ -2412,6 +2473,7 @@ final class HPS_Plugin {
         } else {
             update_user_meta($uid, 'hps_expires', $end);
         }
+        $this->set_shop_listings_active($uid, '' === $end || $end > current_time('Y-m-d'));
         wp_safe_redirect(get_edit_user_link($uid));
         exit;
     }
@@ -2451,6 +2513,8 @@ final class HPS_Plugin {
         );
         update_user_meta($uid, 'hps_payments', $history);
         update_user_meta($uid, 'hps_expires', $until);
+        $this->set_shop_listings_active($uid, true);
+        delete_user_meta($uid, 'hps_service_status');
         update_user_meta($uid, 'hps_application_status', 'approved');
         $user = get_userdata($uid);
         if ($user instanceof WP_User && !$this->is_shop($uid)) {
