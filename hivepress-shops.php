@@ -66,6 +66,7 @@ final class HPS_Plugin {
         add_action('admin_post_hps_save_shop', array($this, 'save_shop_admin'));
         add_action('admin_post_hps_manual_payment', array($this, 'manual_payment'));
         add_action('admin_post_hps_sync_pages', array($this, 'sync_pages_admin'));
+        add_action('admin_post_hps_save_pages', array($this, 'save_pages_admin'));
         add_action('admin_post_hps_download_template', array($this, 'download_xlsx_template'));
 
         add_action('wp_ajax_hps_csv_export', array($this, 'ajax_csv_export'));
@@ -915,6 +916,13 @@ final class HPS_Plugin {
                 array($this->page_url('my-orders'), $this->t('Сторінка моїх замовлень', 'My orders page')),
                 array($this->page_url('shop-application'), $this->t('Заявка на Крамницю', 'Apply for a Shop')),
             );
+            $extra_page_ids = get_option('hps_extra_page_ids', array());
+            foreach (array('rules' => $this->t('Правила сайту', 'Site rules'), 'contacts' => $this->t('Контакти / Підтримка', 'Contacts / Support')) as $extra_key => $extra_label) {
+                $extra_page = get_post(absint($extra_page_ids[$extra_key] ?? 0));
+                if ($extra_page && 'publish' === $extra_page->post_status) {
+                    $user_links[] = array(get_permalink($extra_page), $extra_label);
+                }
+            }
             foreach ($user_links as $user_link) {
                 $tab_target = ('#hps-seller-orders' === $user_link[0]) ? 'seller-orders' : (('#hps-buyer-orders' === $user_link[0]) ? 'buyer-orders' : '');
                 echo '<a class="hps-btn hps-btn--secondary"' . ($tab_target ? ' data-hps-open-tab="' . esc_attr($tab_target) . '"' : '') . ' href="' . esc_url($user_link[0]) . '">' . esc_html($user_link[1]) . '</a>';
@@ -978,6 +986,13 @@ final class HPS_Plugin {
             array($this->page_url('shop-instructions'), $this->t('Інструкція', 'Instructions')),
             array($this->page_url('my-orders'), $this->t('Сторінка моїх замовлень', 'My orders page')),
         );
+        $extra_page_ids = get_option('hps_extra_page_ids', array());
+        foreach (array('rules' => $this->t('Правила сайту', 'Site rules'), 'contacts' => $this->t('Контакти / Підтримка', 'Contacts / Support')) as $extra_key => $extra_label) {
+            $extra_page = get_post(absint($extra_page_ids[$extra_key] ?? 0));
+            if ($extra_page && 'publish' === $extra_page->post_status) {
+                $account_links[] = array(get_permalink($extra_page), $extra_label);
+            }
+        }
         foreach ($account_links as $account_link) {
             $tab_target = ('#hps-seller-orders' === $account_link[0]) ? 'seller-orders' : (('#hps-buyer-orders' === $account_link[0]) ? 'buyer-orders' : '');
             echo '<a class="hps-btn hps-btn--secondary"' . ($tab_target ? ' data-hps-open-tab="' . esc_attr($tab_target) . '"' : '') . ' href="' . esc_url($account_link[0]) . '">' . esc_html($account_link[1]) . '</a>';
@@ -1125,13 +1140,20 @@ final class HPS_Plugin {
 
     public function instructions() {
         $this->enqueue_front_assets_now();
-        $items = array(
+        $default_items = array(
             $this->t('Зареєструйтесь на сайті як звичайний користувач.', 'Register on the site as a regular user.'),
             $this->t('Заповніть форму на сторінці «Заявка на створення крамниці»: назва, сайт, email, телефон, адреса, логотип та короткий опис до 300 символів.', 'Submit the shop application form: shop name, website, contact email, phone, address, logo and short description (up to 300 characters).'),
             $this->t('Після перевірки та призначення ролі «Крамниця» адміністратором ваш магазин зʼявиться у каталозі, а на оголошеннях відображатимуться контакти крамниці.', 'Once approved and assigned the Shop role by the administrator, your shop appears in the public directory and displays contacts on listings.'),
             $this->t('У кабінеті крамниці доступні профіль, оголошення, замовлення покупців, ваші покупки, каталог та історія оплат. Для додавання товарів завантажте Excel-шаблон, заповніть його та передайте адміністратору — масовий імпорт виконує адміністратор.', 'The Shop Cabinet provides your profile, listings, customer orders, purchases, directory and payment history. To add products, download and fill in the Excel template, then send it to the administrator — bulk import is performed by the administrator.'),
             $this->t('Змінювати контакти, опис, назву і логотип ви можете самостійно у будь-який час через сторінку «Заявка на створення крамниці».', 'You can update your shop contacts, description, name and logo anytime via the shop application page.'),
         );
+        $saved_items = get_option('hps_instruction_items', array());
+        $items = array();
+        foreach ($default_items as $index => $default_item) {
+            $items[] = (is_array($saved_items) && isset($saved_items[$index]) && '' !== trim((string) $saved_items[$index]))
+                ? (string) $saved_items[$index]
+                : $default_item;
+        }
         $out = '<div class="hps-wrap"><section class="hps-card"><h2>' . esc_html($this->t('Інструкція для крамниці', 'Shop instructions')) . '</h2><ol>';
         foreach ($items as $item) {
             $out .= '<li style="margin-bottom:8px">' . esc_html($item) . '</li>';
@@ -2444,6 +2466,9 @@ final class HPS_Plugin {
             return;
         }
         echo '<div class="wrap"><h1>' . esc_html($this->t('Налаштування HivePress Shops', 'HivePress Shops Settings')) . ' <span style="font-size:13px;color:#646970;font-weight:400">v' . esc_html(HPS_VERSION) . '</span></h1>';
+        if (!empty($_GET['hps_pages_saved'])) {
+            echo '<div class="notice notice-success is-dismissible"><p>' . esc_html($this->t('Сторінки та тексти збережено.', 'Pages and texts saved.')) . '</p></div>';
+        }
         if (!empty($_GET['hps_pages_synced'])) {
             echo '<div class="notice notice-success is-dismissible"><p>' . esc_html($this->t('Усі сторінки перевірено та створено.', 'All pages verified and synced.')) . '</p></div>';
         }
@@ -2452,25 +2477,97 @@ final class HPS_Plugin {
         echo '<table class="form-table"><tr><th>' . esc_html($this->t('Послуга Pay Box', 'Pay Box service')) . '</th><td><code>hivepress-shops</code></td></tr>';
         echo '<tr><th>' . esc_html($this->t('ID послуги', 'Service ID')) . '</th><td>' . ($id ? (int) $id : esc_html($this->t('Не зареєстрована (необовʼязково для ручного керування)', 'Not registered (optional for manual management)'))) . '</td></tr></table>';
 
-        echo '<h2>' . esc_html($this->t('Сторінки плагіна (автостворення)', 'Plugin pages')) . '</h2>';
-        echo '<table class="widefat striped" style="max-width:920px;margin-bottom:14px"><thead><tr><th>' . esc_html($this->t('Сторінка', 'Page')) . '</th><th>Slug</th><th>Shortcode</th><th>' . esc_html($this->t('Статус', 'Status')) . '</th></tr></thead><tbody>';
+        $saved_ids = get_option('hps_page_ids', array());
+        if (!is_array($saved_ids)) { $saved_ids = array(); }
+        $extra_ids = get_option('hps_extra_page_ids', array());
+        if (!is_array($extra_ids)) { $extra_ids = array(); }
+        echo '<h2>' . esc_html($this->t('Сторінки та їх вміст', 'Pages and their content')) . '</h2>';
+        echo '<p>' . esc_html($this->t('Тут можна вибрати вже створену сторінку, змінити її заголовок і текст. Плагін не створюватиме копії вибраних сторінок.', 'Select an existing page and edit its title and content here. The plugin will not create duplicates of selected pages.')) . '</p>';
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        echo '<input type="hidden" name="action" value="hps_save_pages">';
+        wp_nonce_field('hps_save_pages');
+        echo '<table class="widefat striped" style="max-width:1100px"><thead><tr><th>' . esc_html($this->t('Розділ', 'Section')) . '</th><th>' . esc_html($this->t('Існуюча сторінка', 'Existing page')) . '</th><th>' . esc_html($this->t('Заголовок', 'Title')) . '</th><th>' . esc_html($this->t('Текст / вміст', 'Text / content')) . '</th></tr></thead><tbody>';
         foreach ($this->page_definitions() as $slug => $data) {
-            $p = get_page_by_path($slug, OBJECT, 'page');
-            $ok = $p && 'publish' === $p->post_status;
-            echo '<tr>';
-            echo '<td><strong>' . esc_html($this->t($data[1], $data[2])) . '</strong></td>';
-            echo '<td><code>/' . esc_html($slug) . '/</code></td>';
-            echo '<td><code>' . esc_html($data[0]) . '</code></td>';
-            echo '<td>' . ($ok ? '<a target="_blank" rel="noopener" href="' . esc_url(get_permalink($p)) . '">✓ ' . esc_html($this->t('Опубліковано', 'Published')) . '</a>' : '<span style="color:#b91c1c">' . esc_html($this->t('Не знайдено', 'Missing')) . '</span>') . '</td>';
-            echo '</tr>';
+            $page = !empty($saved_ids[$slug]) ? get_post(absint($saved_ids[$slug])) : null;
+            if (!$page || 'page' !== $page->post_type) { $page = get_page_by_path($slug, OBJECT, 'page'); }
+            $selected = $page ? (int) $page->ID : 0;
+            echo '<tr><td><strong>' . esc_html($this->t($data[1], $data[2])) . '</strong><br><code>' . esc_html($slug) . '</code><br><code>' . esc_html($data[0]) . '</code></td>';
+            echo '<td>' . wp_dropdown_pages(array('name' => 'hps_page_ids[' . esc_attr($slug) . ']', 'selected' => $selected, 'show_option_none' => $this->t('— Обрати сторінку —', '— Select page —'), 'option_none_value' => '0', 'echo' => 0)) . '</td>';
+            echo '<td><input type="text" class="large-text" name="hps_page_titles[' . esc_attr($slug) . ']" value="' . esc_attr($page ? $page->post_title : $this->t($data[1], $data[2])) . '"></td>';
+            echo '<td><textarea class="large-text" rows="4" name="hps_page_content[' . esc_attr($slug) . ']">' . esc_textarea($page ? $page->post_content : $data[0]) . '</textarea>';
+            if ($page) { echo '<p><a href="' . esc_url(get_edit_post_link($page->ID)) . '">' . esc_html($this->t('Відкрити стандартний редактор WordPress', 'Open WordPress editor')) . '</a> · <a href="' . esc_url(get_permalink($page)) . '" target="_blank" rel="noopener">' . esc_html($this->t('Переглянути', 'View')) . '</a></p>'; }
+            echo '</td></tr>';
         }
         echo '</tbody></table>';
+
+        echo '<h3>' . esc_html($this->t('Додаткові сторінки кабінету', 'Additional account pages')) . '</h3>';
+        echo '<p>' . esc_html($this->t('За потреби підключи вже створені сторінки «Правила» та «Контакти» — вони з’являться в меню кабінету обох типів користувачів.', 'Optionally connect existing Rules and Contacts pages; they will appear in both account menus.')) . '</p>';
+        foreach (array('rules' => $this->t('Правила сайту', 'Site rules'), 'contacts' => $this->t('Контакти / Підтримка', 'Contacts / Support')) as $key => $label) {
+            echo '<p><label><strong>' . esc_html($label) . '</strong><br>' . wp_dropdown_pages(array('name' => 'hps_extra_page_ids[' . esc_attr($key) . ']', 'selected' => absint($extra_ids[$key] ?? 0), 'show_option_none' => $this->t('— Не підключено —', '— Not connected —'), 'option_none_value' => '0', 'echo' => 0)) . '</label></p>';
+        }
+        $instruction_items = get_option('hps_instruction_items', array());
+        $defaults = array(
+            $this->t('Зареєструйтесь на сайті як звичайний користувач.', 'Register on the site as a regular user.'),
+            $this->t('Заповніть форму на сторінці «Заявка на створення крамниці»: назва, сайт, email, телефон, адреса, логотип та короткий опис до 300 символів.', 'Submit the shop application form: shop name, website, contact email, phone, address, logo and short description (up to 300 characters).'),
+            $this->t('Після перевірки та призначення ролі «Крамниця» адміністратором ваш магазин зʼявиться у каталозі, а на оголошеннях відображатимуться контакти крамниці.', 'Once approved and assigned the Shop role by the administrator, your shop appears in the public directory and displays contacts on listings.'),
+            $this->t('У кабінеті крамниці доступні профіль, оголошення, замовлення покупців, ваші покупки, каталог та історія оплат. Для додавання товарів завантажте Excel-шаблон, заповніть його та передайте адміністратору — масовий імпорт виконує адміністратор.', 'The Shop Cabinet provides your profile, listings, customer orders, purchases, directory and payment history. To add products, download and fill in the Excel template, then send it to the administrator — bulk import is performed by the administrator.'),
+            $this->t('Змінювати контакти, опис, назву і логотип ви можете самостійно у будь-який час через сторінку «Заявка на створення крамниці».', 'You can update your shop contacts, description, name and logo anytime via the shop application page.'),
+        );
+        echo '<h3>' . esc_html($this->t('Текст інструкції для крамниць', 'Shop instructions text')) . '</h3>';
+        foreach ($defaults as $index => $default) {
+            $value = isset($instruction_items[$index]) ? (string) $instruction_items[$index] : $default;
+            echo '<p><label><strong>' . esc_html(sprintf($this->t('Пункт %d', 'Item %d'), $index + 1)) . '</strong><br><textarea class="large-text" rows="2" name="hps_instruction_items[' . (int) $index . ']">' . esc_textarea($value) . '</textarea></label></p>';
+        }
+        echo '<p><button type="submit" class="button button-primary">' . esc_html($this->t('Зберегти сторінки та тексти', 'Save pages and texts')) . '</button></p></form>';
+
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
         echo '<input type="hidden" name="action" value="hps_sync_pages">';
         wp_nonce_field('hps_sync_pages');
-        echo '<button type="submit" class="button button-primary">' . esc_html($this->t('Створити / перевірити сторінки', 'Create / verify pages')) . '</button> ';
+        echo '<button type="submit" class="button">' . esc_html($this->t('Перевірити / створити відсутні сторінки', 'Verify / create missing pages')) . '</button> ';
         echo '<a class="button" href="' . esc_url($this->page_url('shop-instructions')) . '" target="_blank">' . esc_html($this->t('Відкрити інструкцію', 'Open instructions')) . '</a>';
         echo '</form></div>';
+    }
+
+    public function save_pages_admin() {
+        if (!$this->can_manage()) { wp_die('Forbidden'); }
+        check_admin_referer('hps_save_pages');
+        $page_ids = get_option('hps_page_ids', array());
+        if (!is_array($page_ids)) { $page_ids = array(); }
+        $submitted_ids = isset($_POST['hps_page_ids']) && is_array($_POST['hps_page_ids']) ? wp_unslash($_POST['hps_page_ids']) : array();
+        $titles = isset($_POST['hps_page_titles']) && is_array($_POST['hps_page_titles']) ? wp_unslash($_POST['hps_page_titles']) : array();
+        $contents = isset($_POST['hps_page_content']) && is_array($_POST['hps_page_content']) ? wp_unslash($_POST['hps_page_content']) : array();
+        foreach ($this->page_definitions() as $slug => $definition) {
+            $candidate_id = absint($submitted_ids[$slug] ?? ($page_ids[$slug] ?? 0));
+            $page = $candidate_id ? get_post($candidate_id) : null;
+            if (!$page || 'page' !== $page->post_type || 'trash' === $page->post_status) { continue; }
+            $page_ids[$slug] = $candidate_id;
+            $title = sanitize_text_field($titles[$slug] ?? $page->post_title);
+            $content = wp_kses_post($contents[$slug] ?? $page->post_content);
+            wp_update_post(array('ID' => $candidate_id, 'post_title' => $title, 'post_content' => $content));
+            update_post_meta($candidate_id, '_hps_managed_page', $slug);
+        }
+        update_option('hps_page_ids', $page_ids, false);
+        $extra_ids = get_option('hps_extra_page_ids', array());
+        if (!is_array($extra_ids)) { $extra_ids = array(); }
+        $submitted_extra = isset($_POST['hps_extra_page_ids']) && is_array($_POST['hps_extra_page_ids']) ? wp_unslash($_POST['hps_extra_page_ids']) : array();
+        foreach (array('rules', 'contacts') as $key) {
+            $candidate_id = absint($submitted_extra[$key] ?? 0);
+            $page = $candidate_id ? get_post($candidate_id) : null;
+            if ($candidate_id && $page && 'page' === $page->post_type && 'trash' !== $page->post_status) {
+                $extra_ids[$key] = $candidate_id;
+            } else {
+                unset($extra_ids[$key]);
+            }
+        }
+        update_option('hps_extra_page_ids', $extra_ids, false);
+        $submitted_items = isset($_POST['hps_instruction_items']) && is_array($_POST['hps_instruction_items']) ? wp_unslash($_POST['hps_instruction_items']) : array();
+        $clean_items = array();
+        foreach (range(0, 4) as $index) {
+            $clean_items[$index] = sanitize_textarea_field($submitted_items[$index] ?? '');
+        }
+        update_option('hps_instruction_items', $clean_items, false);
+        wp_safe_redirect(add_query_arg('hps_pages_saved', '1', admin_url('admin.php?page=hps-settings')));
+        exit;
     }
 
     /* ====================================================================== */
