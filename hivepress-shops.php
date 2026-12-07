@@ -907,6 +907,20 @@ final class HPS_Plugin {
             $status = (string) $this->meta($uid, 'application_status');
             ob_start();
             echo '<div class="hps-wrap"><h2>' . esc_html($this->t('Мій кабінет продавця', 'My seller account')) . '</h2>';
+            echo '<section class="hps-card"><h3>' . esc_html($this->t('Розділи кабінету', 'Account sections')) . '</h3><div class="hps-actions">';
+            $user_links = array(
+                array($listings_url, $this->t('Мої оголошення', 'My listings')),
+                array('#hps-seller-orders', $this->t('Замовлення моїх товарів', 'Orders for my listings')),
+                array('#hps-buyer-orders', $this->t('Мої покупки', 'My purchases')),
+                array($this->page_url('my-orders'), $this->t('Сторінка моїх замовлень', 'My orders page')),
+                array($this->page_url('shop-application'), $this->t('Заявка на Крамницю', 'Apply for a Shop')),
+            );
+            foreach ($user_links as $user_link) {
+                $tab_target = ('#hps-seller-orders' === $user_link[0]) ? 'seller-orders' : (('#hps-buyer-orders' === $user_link[0]) ? 'buyer-orders' : '');
+                echo '<a class="hps-btn hps-btn--secondary"' . ($tab_target ? ' data-hps-open-tab="' . esc_attr($tab_target) . '"' : '') . ' href="' . esc_url($user_link[0]) . '">' . esc_html($user_link[1]) . '</a>';
+            }
+            echo '</div></section>';
+            echo '<script>(function(){document.querySelectorAll("[data-hps-open-tab]").forEach(function(link){link.addEventListener("click",function(event){var target=this.getAttribute("data-hps-open-tab"),button=document.querySelector("[data-hps-tab=\"" + target + "\"]");if(button){event.preventDefault();button.click();var panel=document.querySelector("[data-hps-tabpanel=\"" + target + "\"]");if(panel){panel.scrollIntoView({behavior:"smooth",block:"start"});}}});});})();</script>';
             echo '<div class="hps-grid">';
             echo '<section class="hps-card"><h3>' . esc_html($this->t('Мої оголошення', 'My listings')) . '</h3><div class="hps-count">' . (int) $count . '</div><a class="hps-btn" href="' . esc_url($listings_url) . '">' . esc_html($this->t('Переглянути оголошення', 'View my listings')) . '</a></section>';
             echo '<section class="hps-card"><h3>' . esc_html($this->t('Статус Крамниці', 'Shop status')) . '</h3>';
