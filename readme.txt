@@ -4,7 +4,7 @@ Tags: hivepress, shops, seller, csv, import, directory
 Requires at least: 6.0
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.6.1
+Stable tag: 1.6.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -16,9 +16,13 @@ HivePress shop directory, application workflow, shop cabinet, payment history, s
 * Users apply via `/shop-application/` (`[hps_apply]`) with shop name, website, email, phone, address, logo and short description (max 300 chars).
 * Administrators verify the details in WordPress User Profile, manage expiry date, and assign the `Крамниця` role.
 * Active non-expired shops appear in `/shops/` (`[hps_shops]`), show contact details on their listings, and unlock frontend CSV sample download, export and bulk import inside `/shop-account/`.
-* Both ordinary sellers and shops see their Nova Poshta orders inside `/shop-account/`.
+* Both ordinary sellers and shops see the same order details inside their accounts. Both ship parcels directly at Nova Poshta; BookMarket does not require TTN creation, entry or tracking.
 
 == Changelog ==
+
+= 1.6.2 =
+* Clarify that Shop-role users work like ordinary marketplace sellers: they take parcels to Nova Poshta and the postal operator processes shipment. No TTN creation or entry on BookMarket is required.
+
 
 = 1.6.1 =
 * Add a visible shop cabinet link to site navigation for logged-in shop owners.
