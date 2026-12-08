@@ -2,7 +2,7 @@
 /**
  * Plugin Name: HivePress Shops
  * Description: Shop directory, application workflow, seller cabinet, UA Pay Box subscriptions and seller account navigation for HivePress.
- * Version: 1.6.1
+ * Version: 1.6.2
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Update URI: https://github.com/portallcomua/Hivepress-Shops
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('HPS_VERSION', '1.6.1');
+define('HPS_VERSION', '1.6.2');
 define('HPS_FILE', __FILE__);
 define('HPS_BASENAME', plugin_basename(__FILE__));
 define('HPS_REPO', 'portallcomua/Hivepress-Shops');
@@ -1180,6 +1180,7 @@ final class HPS_Plugin {
             $this->t('Після перевірки та призначення ролі «Крамниця» адміністратором ваш магазин зʼявиться у каталозі, а на оголошеннях відображатимуться контакти крамниці.', 'Once approved and assigned the Shop role by the administrator, your shop appears in the public directory and displays contacts on listings.'),
             $this->t('У кабінеті крамниці доступні профіль, оголошення, замовлення покупців, ваші покупки, каталог та історія оплат. Для додавання товарів завантажте Excel-шаблон, заповніть його та передайте адміністратору — масовий імпорт виконує адміністратор.', 'The Shop Cabinet provides your profile, listings, customer orders, purchases, directory and payment history. To add products, download and fill in the Excel template, then send it to the administrator — bulk import is performed by the administrator.'),
             $this->t('Змінювати контакти, опис, назву і логотип ви можете самостійно у будь-який час через сторінку «Заявка на створення крамниці».', 'You can update your shop contacts, description, name and logo anytime via the shop application page.'),
+            $this->t('Крамниця працює як звичайний продавець: отримує замовлення, за потреби зв’язується з покупцем, пакує книгу та відносить її до відділення Нової пошти. Відправлення оформлює оператор пошти. Створювати ТТН або вносити її номер на BookMarket не потрібно.', 'A shop works like any regular seller: receive the order, contact the buyer if needed, pack the book and take it to a Nova Poshta branch. The postal clerk processes the shipment. No waybill needs to be created or entered on BookMarket.')
         );
         $saved_items = get_option('hps_instruction_items', array());
         $items = array();
@@ -2576,6 +2577,7 @@ final class HPS_Plugin {
             $this->t('Після перевірки та призначення ролі «Крамниця» адміністратором ваш магазин зʼявиться у каталозі, а на оголошеннях відображатимуться контакти крамниці.', 'Once approved and assigned the Shop role by the administrator, your shop appears in the public directory and displays contacts on listings.'),
             $this->t('У кабінеті крамниці доступні профіль, оголошення, замовлення покупців, ваші покупки, каталог та історія оплат. Для додавання товарів завантажте Excel-шаблон, заповніть його та передайте адміністратору — масовий імпорт виконує адміністратор.', 'The Shop Cabinet provides your profile, listings, customer orders, purchases, directory and payment history. To add products, download and fill in the Excel template, then send it to the administrator — bulk import is performed by the administrator.'),
             $this->t('Змінювати контакти, опис, назву і логотип ви можете самостійно у будь-який час через сторінку «Заявка на створення крамниці».', 'You can update your shop contacts, description, name and logo anytime via the shop application page.'),
+            $this->t('Крамниця працює як звичайний продавець: отримує замовлення, за потреби зв’язується з покупцем, пакує книгу та відносить її до відділення Нової пошти. Відправлення оформлює оператор пошти. Створювати ТТН або вносити її номер на BookMarket не потрібно.', 'A shop works like any regular seller: receive the order, contact the buyer if needed, pack the book and take it to a Nova Poshta branch. The postal clerk processes the shipment. No waybill needs to be created or entered on BookMarket.')
         );
         echo '<h3>' . esc_html($this->t('Текст інструкції для крамниць', 'Shop instructions text')) . '</h3>';
         foreach ($defaults as $index => $default) {
@@ -2626,7 +2628,7 @@ final class HPS_Plugin {
         update_option('hps_extra_page_ids', $extra_ids, false);
         $submitted_items = isset($_POST['hps_instruction_items']) && is_array($_POST['hps_instruction_items']) ? wp_unslash($_POST['hps_instruction_items']) : array();
         $clean_items = array();
-        foreach (range(0, 4) as $index) {
+        foreach (range(0, 5) as $index) {
             $clean_items[$index] = sanitize_textarea_field($submitted_items[$index] ?? '');
         }
         update_option('hps_instruction_items', $clean_items, false);
